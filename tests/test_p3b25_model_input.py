@@ -280,9 +280,8 @@ async def test_the_model_input_keeps_a_bound_on_the_refusal_size(tmp_path):
     session_, _, _, _, _ = session(tmp_path, effect=rejected(cases))
     payload = await session_.run_group("group_1")
     text, _ = await wire(payload)
-    # The 6 KB tool-result budget keeps ``error`` whole (the P2 rule), so a 16-case refusal is
-    # bounded by the error itself plus that budget's preview, not by the preview alone.
-    assert len(text.encode("utf-8")) <= 2 * 6_000
+    # The budget applies to the final serialized result, including diagnostic fields.
+    assert len(text.encode("utf-8")) <= 6_000
     assert payload["error"]["cases_total"] == 16
     for row in payload["error"]["cases"]:
         assert row["case_id"] in text

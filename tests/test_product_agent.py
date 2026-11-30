@@ -208,6 +208,88 @@ async def test_a_read_only_candidate_runs_a_probe_instead_of_a_write(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read_probe", [False, True])
+async def test_obligation_refusal_does_not_borrow_another_design_diagnostic(
+        tmp_path, monkeypatch, read_probe):
+    from agenttest.product_supervisor import ActionOutcome
+
+    session_, tasks, _, _, summary = session(tmp_path)
+    action = "READ_PROBE" if read_probe else "DESIGN_MORE"
+    reason = "SUPERVISION_PROBE_NOT_APPROVED" if read_probe else "SUPERVISION_TARGET_NOT_GROUPABLE"
+    old = dict(group_id="other_action", status="REJECTED",
+               diagnostic=dict(code="OLD_DIAGNOSTIC", fields=["old_step"]))
+    summary["design_records"].append(old)
+    monkeypatch.setattr(session_, "_facts", lambda **_: dict(candidates=[
+        dict(id="candidate", action=action)]))
+
+    async def refused(scope, candidate):
+        return ActionOutcome(executed=False, note=reason)
+
+    monkeypatch.setattr(tasks, "supervise_read" if read_probe else "supervise_design", refused)
+    result = await session_.run_obligation("candidate")
+    assert result["error"]["code"] == reason
+    assert not result["error"].get("fields") and result["requests"] == 0
+    assert summary["design_records"] == [old]
+
+
+@pytest.mark.asyncio
+async def test_obligation_refusal_keeps_current_groups_diagnostic(tmp_path, monkeypatch):
+    from agenttest.product_supervisor import ActionOutcome
+
+    session_, tasks, _, _, summary = session(tmp_path)
+    monkeypatch.setattr(session_, "_facts", lambda **_: dict(candidates=[
+        dict(id="candidate", action="DESIGN_MORE")]))
+
+    async def refused(scope, candidate):
+        summary["design_records"].extend([
+            dict(group_id="owned", status="REJECTED", diagnostic=dict(
+                code="PLANNING_INSTANCE_COVERAGE", fields=["instance.ai_2"],
+                detail={"missing": ["ai_2"]})),
+            dict(group_id="other", status="REJECTED", diagnostic=dict(code="UNRELATED_ERROR")),
+        ])
+        return ActionOutcome(executed=False, detail={"group_id": "owned"})
+
+    monkeypatch.setattr(tasks, "supervise_design", refused)
+    result = await session_.run_obligation("candidate")
+    assert result["error"]["code"] == "PLANNING_INSTANCE_COVERAGE"
+    assert result["error"]["fields"] == ["instance.ai_2"]
+    assert result["error"]["detail"]["missing"] == ["ai_2"]
+
+
+@pytest.mark.asyncio
+@requires_deep_agents
+@pytest.mark.parametrize(("stage", "code"), [
+    ("DESIGN_REJECTED", "MODEL_INVALID_RESPONSE"),
+    ("PREFLIGHT_REJECTED", "PLAN_REJECTED"),
+    ("TOOL_ERROR", "TOOL_ERROR"),
+])
+async def test_group_tool_reports_refusal_phase_without_dispatch(tmp_path, stage, code):
+    from agenttest.product_agent import build_tools
+
+    def effect(summary, group, supervision):
+        if stage == "TOOL_ERROR":
+            raise RuntimeError("private-fixture-detail")
+        if stage == "DESIGN_REJECTED":
+            group["status"] = "NOT_EXECUTED"
+            summary["design_records"].append(dict(group_id=group["id"], status="REJECTED",
+                                                  reason=code))
+        else:
+            group["status"] = "DESIGNED"
+            summary["cases"].append(dict(case_id="refused", status="REJECTED",
+                                         reason=code, http_requests=0))
+
+    session_, _, _, _, summary = session(tmp_path, effect=effect)
+    tool = next(tool for tool in build_tools(session_) if tool.name == "run_test_group")
+    raw = await tool.ainvoke({"group_id": "group_1"})
+    reply = json.loads(raw)
+    assert reply["action_state"] == stage and reply["error"]["code"] == code
+    assert reply["requests"] == 0 and not reply["executed"]
+    assert "private-fixture-detail" not in raw
+    if stage == "TOOL_ERROR":
+        assert not reply["next_actions"] and summary["tool_errors"]
+
+
+@pytest.mark.asyncio
 async def test_requests_budget_and_stop_reason_gate_every_action(tmp_path):
     exhausted = SuiteLedger(0, 8, 100_000)
     session_, tasks, _, _, summary = session(tmp_path, ledger=exhausted)
@@ -569,7 +651,8 @@ def test_a_truncated_tool_result_keeps_the_error_and_the_repair_fields():
     assert wire["error"]["detail"] == dict(missing=["ai_3"])
     assert wire["budget"] == dict(remaining_requests=7)
     assert wire["status"] == "NOT_EXECUTED"
-    assert "preview" in wire and "read_test_report" in wire["note"]
+    assert len(_json(payload, limit=2000).encode()) <= 2000
+    assert "preview" not in wire and "read_test_report" in wire["note"]
 
 
 def test_only_a_transient_gateway_failure_is_retried():

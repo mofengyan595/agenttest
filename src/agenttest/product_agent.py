@@ -40,7 +40,7 @@ from agenttest.deep_harness.loop import (
 from agenttest.deep_harness.product_tools import ProductSession
 from agenttest.deep_harness.skills import SKILL_ROOT, skill_files, skill_filesystem
 from agenttest.diagnostics import design_failure_kind
-from agenttest.model_input import diagnostic_view
+from agenttest.model_input import diagnostic_view, safe_code
 from agenttest.model_retry import TRANSIENT_STATUSES, retry_delay
 from agenttest.obligation_gate import (
     ObligationGate,
@@ -96,6 +96,8 @@ MAX_RUNTIME_REPAIRS = 1     # self-authored repairs per group, from the structur
 MAX_DESIGN_NOTE = 300       # model-authored constraint, the design prompt re-sends it
 MAX_REPAIR_NOTE = 900       # runtime-authored repair constraint (structured diagnostic)
 MAX_RESULT_BYTES = 6_000    # one tool result, re-sent on every following model turn
+SCOPE_PAGE_SIZE = 6
+ACTION_CHOICES = 4
 # Context editing threshold for old tool output. P2 re-sent the first contract/policy/scope
 # reads on every later turn (~20 KB per request by turn 3). Eight thousand approximate tokens
 # leaves the recent four results untouched and only drops what has already been superseded.
@@ -103,10 +105,12 @@ CONTEXT_CLEAR_TRIGGER_TOKENS = 8_000
 CLEARED_TOOL_RESULT = "[旧工具结果已清理；按 run_id 或 refresh=true 重新读取]"
 
 SYSTEM_PROMPT = """你是 AgentTest 的接口测试助手。先根据原始目标选读一个相关 Skill，然后调用
-get_test_scope 获取本轮已批准分组和义务。Skill 指导测试方法，授权、断言和完成判据以工具为准。
-缺少适用 Skill 时，仍按 get_test_scope → 测试动作 → get_test_coverage 执行。
-用工具返回的 ID 和 next_step。只在缺少事实时读契约或策略，避免重复读取。
-预算允许时处理可执行的未满足义务。失败时使用 error.code/hint 调整设计或停止，禁止等价重试。
+get_test_scope 获取已批准动作。Skill 指导测试方法，授权、断言和完成判据以工具为准。
+从 next_step 或 next_actions 选择合法参数。动作回执已提供结果、证据和当前候选，无需例行读覆盖。
+需要覆盖明细或证据时再读 get_test_coverage 或 read_test_report。
+refresh=true 可恢复已清理的读取。
+按 action_state 与 error.code/hint 判断派发、断言失败或拒绝。预算允许时处理仍可执行的义务，
+禁止等价重试；从多个合法方案中自行选择，遇待审时等待任务所有者决定。
 只经受控测试工具执行 HTTP。遵守批准断言、身份、前置条件和资源清理。结果未知的写操作不得重放。
 结束时用中文引用真实证据，说明发现、未覆盖项和清理状态。完成状态由确定性判据计算。
 """
@@ -165,33 +169,67 @@ def _transient_model_error(exc: Exception) -> bool:
 
 
 def _json(payload, limit: int = MAX_RESULT_BYTES) -> str:
-    """Serialize one tool result under a byte budget without losing the repair fields.
+    """Keep structured decision facts first, measuring the final serialized UTF-8."""
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
-    P2'S 6 KB preview cut from the front of the message, so a rejection whose ``error`` sat
-    after a long case list lost exactly the code and detail the model needed to repair it.
-    The essential keys are always kept in full; only the preview of the rest is truncated.
-    """
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    raw = text.encode("utf-8")
-    if len(raw) <= limit:
+    def fits(value):
+        return len(encode(value).encode("utf-8")) <= limit
+
+    text = encode(payload)
+    if len(text.encode("utf-8")) <= limit:
         return text
-    if isinstance(payload, dict):
-        head_keys = ("ok", "error", "status", "group_id", "candidate_id", "run_id", "outcome",
-                     "executed", "requests", "budget", "next_step", "evidence_refs")
-        head = {key: payload[key] for key in head_keys if key in payload}
-        for key in ("groups", "candidates"):
-            if payload.get(key):
-                head[key] = [dict((field, row[field]) for field in (
-                    "group_id", "id", "status", "minimum_requests", "next_step")
-                    if field in row) for row in payload[key][:12]]
-        head["truncated"] = True
-        head["note"] = ("结果过大：保留错误和证据引用，其余为前部预览；"
-                        "用更窄的参数读取完整证据（如 read_test_report(run_id)）。")
-        head["preview"] = raw[:max(1024, limit // 2)].decode("utf-8", "ignore")
-        return json.dumps(head, ensure_ascii=False, default=str)
-    preview = raw[:limit].decode("utf-8", "ignore")
-    return json.dumps(dict(truncated=True, note="结果过大已截断。", preview=preview),
-                      ensure_ascii=False)
+    head = {"truncated": True}
+    if not isinstance(payload, dict):
+        return encode(head)
+
+    def keep(key, value, *, target=head):
+        target[key] = value
+        if not fits(head):
+            target.pop(key)
+
+    error = payload.get("error")
+    if isinstance(error, dict):
+        keep("error", {})
+        if "error" in head:
+            for key in ("code", "retryable"):
+                if key in error:
+                    keep(key, error[key], target=head["error"])
+    for key in ("ok", "status", "action_state", "group_id", "candidate_id", "run_id", "outcome",
+                "executed", "requests", "next_step", "next_actions_total", "groups_total",
+                "candidates_total", "budget", "evidence_refs", "cases_total", "steps_total",
+                "step_offset", "open_obligations_total", "cleanup_proven", "complete",
+                "operations_total", "count"):
+        if key in payload:
+            keep(key, payload[key])
+    if "error" in head:
+        for key in ("fields", "detail", "hint", "cases_total", "cases", "message"):
+            if key in error:
+                keep(key, error[key], target=head["error"])
+        if error.get("cases") and "cases" not in head["error"]:
+            keep("cases", [{"case_id": row["case_id"], "code": row["code"]}
+                           for row in error["cases"]], target=head["error"])
+    for key, fields in (
+        ("next_actions", ("tool", "arguments", "action", "policies", "policies_total",
+                          "required_inputs")),
+        ("groups", ("group_id", "status", "design_blocker", "policies", "next_step")),
+        ("candidates", ("id", "action", "policies", "next_step")),
+        ("cases", ("case_id", "run_id", "outcome", "status", "cleanup")),
+        ("steps", ("step_id", "operation_id", "outcome", "reason")),
+        ("operations", ("operation_id", "method", "approved")),
+        ("policies", ("id", "operation_id", "roles", "statuses")),
+    ):
+        if rows := payload.get(key):
+            keep(key, rows)
+            if key not in head:
+                keep(key, [{field: row[field] for field in fields if field in row}
+                           if isinstance(row, dict) else row
+                           for row in rows[:12]])
+    for key in ("resources", "completion", "open_obligations"):
+        if key in payload:
+            keep(key, payload[key])
+    keep("note", "部分细节已省略。用 operation_id 缩小目录，或分页读取 read_test_report。")
+    return encode(head)
 
 
 def _refusal(code: str, message: str, *, retryable: bool = True, hint: str = "",
@@ -289,7 +327,7 @@ class AgentSession:
     def note_tool_error(self, tool: str, exc: BaseException) -> None:
         """Keep the traceback of a tool defect in the evidence, never in the model's view.
 
-        The model only receives the class name and a short message; the full traceback is
+        The model only receives the class name; the full traceback is
         what a developer needs to repair the product, and losing it would make a tool crash
         indistinguishable from a legitimate refusal.
         """
@@ -501,8 +539,9 @@ class AgentSession:
                 row["minimum_requests"] = negative_dispatch_floor(
                     self.project.target, policies, row["remaining_policy_ids"])
             if runnable and status in {"NOT_EXECUTED", "REJECTED"} and runs:
-                row["retry_hint"] = ("上一次设计被拒绝；如要重试，请在 design_note 中写明一条"
-                                     "新的、与既有证据不同的设计约束。")
+                if repair is None and self.formal_repair_note(group_id) is None:
+                    row["next_step"]["required_inputs"] = ["design_note"]
+                    row["retry_hint"] = "按当前诊断补充一条新的设计约束后再提交。"
             rows.append(row)
         return rows
 
@@ -514,16 +553,24 @@ class AgentSession:
             "MEASURED" if key in evidence else "PREFLIGHT_REJECTED" if key in rejected
             else "NOT_COVERED")) for key in policy_ids]
 
-    def scope_view(self) -> dict:
-        """Deterministic coverage guidance: what is approved, open, blocked and worth doing."""
+    def _candidate_view(self, facts: dict) -> list[dict]:
+        if not self._action_budget_available() or self._obligation_limit_reached():
+            return []
+        return [dict(id=item["id"], action=item["action"], kind=item["kind"],
+                     operations=item["operations"], policies=item["policies"],
+                     next_step=dict(tool="run_open_obligation",
+                                    arguments={"candidate_id": item["id"]}))
+                for item in facts.get("candidates") or ()]
+
+    def scope_view(self, *, offset: int = 0) -> dict:
+        """Approved scope and action selection, with bounded group and candidate pages."""
         facts = self._facts()
         classification = self._classification()
-        subject = self._subject()
         groups = self._group_view()
-        candidates = [dict({key: item[key] for key in ("id", "action", "kind",
-                                                      "operations", "policies")}, next_step=dict(
-            tool="run_open_obligation", arguments={"candidate_id": item["id"]}))
-            for item in facts.get("candidates") or ()]
+        candidates = self._candidate_view(facts)
+        subject = self._subject()
+        subject = {key: subject[key] for key in ("basis", "operations", "resolved",
+                                                "whole_project") if key in subject}
         inventory = (self.summary.get("inventory") or {}).get("operations") or []
         blocked = [dict(operation_id=item.get("operation_id"), state=item.get("state"),
                         reason=(item.get("reason") or "")[:200] or None,
@@ -534,75 +581,123 @@ class AgentSession:
                         and item.get("operation_id") not in {
                             operation for group in groups
                             for operation in group["operations"]}]
-        return dict(user_task=self.text, task=dict(kind=classification["kind"],
-                                                   reason=classification["reason"],
-                                                   subject=subject),
-                    groups=groups, candidates=candidates, blocked_operations=blocked[:10],
-                    out_of_scope_operations=out_of_scope[:10],
-                    satisfied=facts.get("satisfied_obligations") or [],
-                    open_obligations=(facts.get("open_obligations") or [])[:10],
+        end = offset + SCOPE_PAGE_SIZE
+        next_step = (dict(tool="get_test_scope", arguments={"offset": end})
+                     if end < max(len(groups), len(candidates)) else None)
+        page = []
+        for row in groups[offset:end]:
+            group = {key: row[key] for key in ("group_id", "operations", "status", "design_blocker",
+                         "reason", "minimum_requests", "attempts_left", "retry_hint", "next_step")
+                     if key in row and row[key] is not None}
+            policies = row.get("remaining_policy_ids", row["policy_ids"])
+            group.update(policies=policies[:SCOPE_PAGE_SIZE], policies_total=len(policies))
+            page.append(group)
+        return dict(task=dict(kind=classification["kind"], subject=subject),
+                    groups=page, candidates=candidates[offset:end],
+                    groups_total=len(groups), candidates_total=len(candidates),
+                    blocked_operations=blocked[:6] if offset == 0 else [],
+                    out_of_scope_operations=out_of_scope[:6] if offset == 0 else [],
                     open_obligations_total=len(facts.get("open_obligations") or ()),
                     budget=self._budget_view(),
-                    completion=self._completion_preview(facts),
-                    guidance=[
-                        "先执行一个 runnable 的 group（若存在），一次获得多条义务的证据。",
-                        "随后用 get_test_coverage 检查 open_obligations；对剩余义务使用 "
-                        "candidate。",
-                        "返回 ok=false 时按 error.code/hint 调整，不要重复同一失败动作。",
-                        "没有可执行动作或预算不足时结束；完成判据由确定性代码给出。"])
+                    completion={"complete": self._completion_preview()["complete"]},
+                    next_step=next_step)
 
     def coverage_view(self) -> dict:
         facts = self._facts()
-        base = self.facts.coverage_view()
-        base.pop("cases", None)  # per-case detail belongs to read_test_report
-        base.update(
-            task=dict(kind=self._classification()["kind"],
-                      reason=self._classification()["reason"]),
-            satisfied=(facts.get("satisfied_obligations") or [])[:12],
-            open_obligations=(facts.get("open_obligations") or [])[:12],
+        resources = facts["resources"]
+        return dict(
+            requests_used=self.ledger.requests,
+            satisfied_total=len(facts.get("satisfied_obligations") or ()),
+            open_obligations=[{key: row[key] for key in ("policy_id", "operation_id", "state")}
+                              for row in facts["open_obligations"][:12]],
             open_obligations_total=len(facts.get("open_obligations") or ()),
             confirmed_anomalies=(facts.get("confirmed_anomalies") or [])[:6],
             unconfirmed_causes=(facts.get("unconfirmed_causes") or [])[:6],
             investigations=(facts.get("investigations") or [])[:6],
-            resources=facts.get("resources"),
-            candidates=[item["id"] for item in facts.get("candidates") or ()][:12],
+            resources={"total": resources["total"], "pending": resources["pending"][:6]},
             # A rejected design is the one fact a repair depends on. It is repeated here as a
             # bounded structured summary so trimming old tool output can never remove the code
             # and the missing dependency the model must act on.
             design_failures=[
                 dict(group_id=row.get("group_id"), reason=row.get("reason"),
-                     code=(row.get("diagnostic") or {}).get("code"),
-                     fields=((row.get("diagnostic") or {}).get("fields") or [])[:4],
-                     detail=(row.get("diagnostic") or {}).get("detail") or {})
+                     diagnostic=public_diagnostic(row.get("diagnostic")))
                 for row in (self.summary.get("design_records") or ())[-4:]
                 if row.get("status") == "REJECTED"],
             evidence_refs=self.evidence_refs(),
-            budget=self._budget_view(), completion=self._completion_preview(facts),
-            duplicates=self.summary.get("duplicate_retests") or [])
-        return base
+            completion=self._completion_preview())
 
-    def _completion_preview(self, facts: dict) -> dict:
+    def _completion_preview(self) -> dict:
         report = evaluate(self.project, self.summary, self.text,
                           stop=dict(reason=self.stop if self.stop != "RUNNING"
                                     else "NO_FURTHER_ACTION"))
-        # The unmet criteria and the one deterministic action that can address each of them are
-        # part of the guidance, so "stop early" is a visible choice rather than an accident.
-        candidates = {item["id"]: item for item in facts.get("candidates") or ()}
-        next_steps = []
-        for criterion in report["criteria"]:
-            if criterion["status"] != "UNMET":
-                continue
-            evidence = criterion.get("evidence") or {}
-            wanted = {evidence.get("policy_id")} | set(evidence.get("policies") or ())
-            target = next((item_id for item_id, item in candidates.items()
-                           if wanted & set(item.get("policies") or ())), None)
-            next_steps.append(dict(criterion=criterion["id"], detail=criterion["detail"],
-                                   candidate_id=target,
-                                   action=(f"run_open_obligation({target})" if target
-                                           else "run_test_group(下一个未设计分组)")))
-        return dict(complete=report["complete"], unmet=report["unmet"],
-                    next_steps=next_steps, flags=report["flags"],
-                    coverage=report["coverage"])
+        return {key: report[key] for key in ("complete", "unmet", "flags", "coverage")}
+
+    def action_view(self, payload: dict) -> dict:
+        """One action receipt plus current choices, without re-sending the scope document."""
+        view = dict(payload)
+        error = view.get("error") or {}
+        design = view.get("design") or {}
+        requests = view.get("requests", 0)
+        cases = view.get("cases") or ()
+        all_rejected = bool(cases) and all(case["status"] == "REJECTED" for case in cases)
+        outcomes = {case["outcome"] for case in cases} | {view.get("outcome")}
+        if error.get("code") == "TOOL_ERROR":
+            state = "TOOL_ERROR"
+        elif requests:
+            state = ("ASSERTION_FAILED" if "ASSERTION_FAILED" in outcomes else
+                     "EXECUTION_FAILED" if outcomes - {"PASS", None} else "DISPATCHED")
+        elif all_rejected or view.get("note") == "SUPERVISION_PROBE_REJECTED":
+            state = "PREFLIGHT_REJECTED"
+        elif design.get("status") == "REJECTED":
+            state = "DESIGN_REJECTED"
+        elif "requests" not in view:
+            state = "ADMISSION_REJECTED"
+        else:
+            state = "NOT_DISPATCHED"
+        view.update(action_state=state, executed=bool(requests), requests=requests,
+                    ok=bool(requests) and state != "TOOL_ERROR")
+        if requests:
+            view["cleanup_proven"] = cleanup_state(self.project, self.summary)["proven"]
+        view.pop("operations", None)  # already listed on the selected scope row
+        if design:
+            view["design"] = {key: value for key, value in design.items()
+                              if value is not None and not (error and key in
+                                                           {"code", "fields", "detail"})}
+        view["cases"] = [{key: value for key, value in case.items()
+                          if value is not None and value != [] and key != "operations"}
+                         for case in cases]
+        if view.get("run_id") and any(case.get("run_id") == view["run_id"] for case in cases):
+            view.pop("run_id")
+        budget = self._budget_view()
+        view["budget"] = {key: budget[key] for key in ("requests_left", "model_calls_left")}
+        facts = self._facts()
+        view["open_obligations_total"] = len(facts.get("open_obligations") or ())
+        view["complete"] = self._completion_preview()["complete"]
+        # Never turn an authority/budget refusal into instructions to try a different write.
+        choices = []
+        local_refusal = error.get("code") in {
+            "UNKNOWN_GROUP_ID", "UNKNOWN_CANDIDATE_ID", "GROUP_ALREADY_MEASURED",
+            "GROUP_RUN_LIMIT", "GROUP_UNSUPPORTED", "REPAIR_NOTE_REQUIRED",
+            "OBLIGATION_RUN_LIMIT",
+        }
+        can_suggest = state not in {"ADMISSION_REJECTED", "TOOL_ERROR"} or local_refusal
+        if can_suggest and self._action_budget_available():
+            for row in self._group_view():
+                if row["next_step"]:
+                    policies = row.get("remaining_policy_ids", row["policy_ids"])
+                    action = dict(row["next_step"], operations=row["operations"],
+                                  policies=policies[:SCOPE_PAGE_SIZE], policies_total=len(policies))
+                    if row.get("retry_hint"):
+                        action["hint"] = row["retry_hint"]
+                    choices.append(action)
+            choices.extend(dict(row["next_step"], action=row["action"],
+                                policies=row["policies"], operations=row["operations"])
+                           for row in self._candidate_view(facts))
+        view["next_actions"] = choices[:ACTION_CHOICES]
+        view["next_actions_total"] = len(choices)
+        if len(choices) > ACTION_CHOICES:
+            view["next_step"] = dict(tool="get_test_scope", arguments={"refresh": True})
+        return view
 
     def run_ids(self) -> dict[str, dict]:
         rows = {}
@@ -803,13 +898,16 @@ class AgentSession:
             # The durable HITL path restores an already charged design. It still validates
             # the review, authority and HTTP journal at the actual execution boundary.
             return True
-        left = self._budget_view()
         minimum = 1
         if group.get("policy_ids"):
             evidence = executed_evidence(self.summary)
             policies = {p.id: p for p in self.project.registry.definitions()}
             minimum = negative_dispatch_floor(self.project.target, policies, [
                 key for key in group["policy_ids"] if key in policies and key not in evidence])
+        return self._action_budget_available(minimum)
+
+    def _action_budget_available(self, minimum: int = 1) -> bool:
+        left = self._budget_view()
         return (self.stop == "RUNNING" and not getattr(self.svc, "_shutting_down", False)
                 and not self.ledger.usage_unknown
                 and not (self.execution is not None and self.execution.stopped)
@@ -817,6 +915,10 @@ class AgentSession:
                 and left["requests_left"] - self._cleanup_reserve() >= minimum
                 and left["model_calls_left"] > 0 and left["tool_calls_left"] > 0
                 and left["seconds_left"] != 0)
+
+    def _obligation_limit_reached(self) -> bool:
+        return bool(self.execution and self.obligation_runs >= self.execution.limit(
+            "obligation_runs"))
 
     def _group_available(self, group) -> bool:
         return self._group_blocker(group) is None and self._group_has_budget(group)
@@ -830,7 +932,7 @@ class AgentSession:
                       if item.get("id") == group_id), None)
         if group is None:
             return _refusal("UNKNOWN_GROUP_ID", f"没有分组 {group_id!r}。", hint=
-                            "group_id 只能来自 get_test_scope 的 groups[].group_id。",
+                            "使用范围页或动作回执给出的 group_id。",
                             valid_group_ids=[item.get("id") for item
                                              in self.summary.get("groups") or ()])
         blocker, negative_repair = self._group_admission(group)
@@ -930,9 +1032,12 @@ class AgentSession:
             self.record("run_test_group", phase="error", group_id=group_id,
                         error=type(exc).__name__)
             self.note_tool_error("run_test_group", exc)
+            self.generation += 1
             self.observe_progress(trigger="run_test_group_error")
-            return _refusal("TOOL_ERROR", f"{type(exc).__name__}: {str(exc)[:200]}",
-                            hint="该动作没有完成；读取覆盖后决定是否换一个候选。")
+            cases = (self.summary.get("cases") or ())[before_cases:before_cases + 8]
+            return _refusal("TOOL_ERROR", type(exc).__name__, group_id=group_id,
+                            requests=self.ledger.requests - before_requests,
+                            cases=[self._case_summary(case) for case in cases])
         finally:
             if negative_repair:
                 records = (self.summary.get("design_records") or ())[before_records:]
@@ -943,8 +1048,7 @@ class AgentSession:
                     self.flush()
         self.generation += 1
         self.observe_progress(trigger="run_test_group")
-        record = (self.summary.get("design_records") or [None])[-1] \
-            if len(self.summary.get("design_records") or ()) > before_records else None
+        record = self._last_design_record(group_id, since=before_records)
         cases = (self.summary.get("cases") or ())[before_cases:]
         self.record("run_test_group", group_id=group_id, status=group.get("status"),
                     cases=len(cases), requests=self.ledger.requests - before_requests)
@@ -970,9 +1074,7 @@ class AgentSession:
                        # ``error.cases``; repeating them per case row only spends the result budget.
                        cases=[self._case_summary(case, diagnostic=not all_rejected)
                               for case in cases][:8],
-                       requests=self.ledger.requests - before_requests,
-                       budget=self._budget_view(),
-                       next_step=dict(tool="get_test_coverage", arguments={}))
+                       requests=self.ledger.requests - before_requests)
         if record and "design_compilation" in record:
             payload["design"].update(source=record.get("plan_source", "MODEL_SUGGESTION"),
                                      compilation=record["design_compilation"])
@@ -984,7 +1086,7 @@ class AgentSession:
             payload["ok"] = False
             payload["error"] = dict(
                 code=code,
-                message="设计或预检没有通过，未发送业务请求。",
+                message="设计未完成，详见诊断和派发记录。",
                 fields=view.get("fields") or [],
                 detail=view.get("detail") or {},
                 # A formal defect is repairable by the runtime itself; anything else needs a new
@@ -1059,14 +1161,14 @@ class AgentSession:
         refusal = self._operable()
         if refusal:
             return refusal
-        if self.execution and self.obligation_runs >= self.execution.limit("obligation_runs"):
+        if self._obligation_limit_reached():
             return _refusal("OBLIGATION_RUN_LIMIT", "本轮已达到单项补测次数上限。",
                             retryable=False, hint="可继续执行尚未测量的已批准分组。")
         candidates = {item["id"]: item for item in (self._facts().get("candidates") or ())}
         candidate = candidates.get(candidate_id)
         if candidate is None:
             return _refusal("UNKNOWN_CANDIDATE_ID", f"候选 {candidate_id!r} 当前不可执行。",
-                            hint="candidate_id 只能来自 get_test_scope 的 candidates[].id；"
+                            hint="使用 get_test_scope 或上次动作返回的 candidate_id；"
                                  "已满足或已尝试过的义务不会再出现。",
                             valid_candidate_ids=sorted(candidates)[:12])
         if candidate.get("kind") == "APPROVED_NEGATIVE":
@@ -1080,6 +1182,7 @@ class AgentSession:
                 outcome = await self.run_group(batch["id"], design_note)
                 return dict(outcome, candidate_id=candidate_id, delegated_group=batch["id"])
         before_cases = len(self.summary.get("cases") or ())
+        before_records = len(self.summary.get("design_records") or ())
         before_requests = self.ledger.requests
         self.obligation_runs += 1
         self.record("run_open_obligation", phase="start", candidate_id=candidate_id,
@@ -1102,51 +1205,62 @@ class AgentSession:
             self.record("run_open_obligation", phase="error", candidate_id=candidate_id,
                         error=type(exc).__name__)
             self.note_tool_error("run_open_obligation", exc)
+            self.generation += 1
             self.observe_progress(trigger="run_open_obligation_error")
-            return _refusal("TOOL_ERROR", f"{type(exc).__name__}: {str(exc)[:200]}",
-                            hint="该候选动作没有完成；读取覆盖后再决定。")
+            cases = (self.summary.get("cases") or ())[before_cases:before_cases + 6]
+            return _refusal("TOOL_ERROR", type(exc).__name__, candidate_id=candidate_id,
+                            requests=self.ledger.requests - before_requests,
+                            cases=[self._case_summary(case) for case in cases])
         cases = (self.summary.get("cases") or ())[before_cases:]
         self.generation += 1
         self.record("run_open_obligation", candidate_id=candidate_id,
                     executed=outcome.executed, requests=self.ledger.requests - before_requests)
         self.observe_progress(trigger="run_open_obligation")
-        record = (self.summary.get("design_records") or [None])[-1]
-        diagnostic = self._diagnostic(record) if record else {}
-        code = diagnostic.get("code") or (outcome.note or "ACTION_NOT_EXECUTED")
+        detail = outcome.detail or {}
+        group_id = detail.get("group_id")
+        record = (self._last_design_record(group_id, since=before_records)
+                  if group_id and candidate.get("action") != "READ_PROBE" else None)
+        diagnostic = diagnostic_view(self._diagnostic(record))
+        code = (diagnostic.get("code") or safe_code(self._diagnostic_code(record))
+                or safe_code(detail.get("reason")) or outcome.note or "ACTION_NOT_EXECUTED")
         obtained_evidence = bool(outcome.executed and outcome.requests)
+        rejected = bool(cases) and all(case.get("status") == "REJECTED" for case in cases)
+        error = None
+        if rejected:
+            error = rejection_error(cases, retryable=False, message="用例未通过派发前校验。")
+        elif not obtained_evidence:
+            error = dict(code=code, message="该候选没有产生执行证据。", retryable=False,
+                         fields=diagnostic.get("fields") or [],
+                         detail=diagnostic.get("detail") or {},
+                         hint=((diagnostic.get("detail") or {}).get("hint")
+                               or self._repair_hint(code)))
         return dict(ok=obtained_evidence, candidate_id=candidate_id,
                     action=candidate.get("action"), executed=outcome.executed,
-                    cases=[self._case_summary(case) for case in cases][:6],
+                    status=detail.get("status"), group_id=group_id,
+                    cases=[self._case_summary(case, diagnostic=not rejected) for case in cases][:6],
                     requests=self.ledger.requests - before_requests,
-                    detail=outcome.detail, note=outcome.note,
-                    error=None if obtained_evidence else dict(
-                        code=code,
-                        message="该候选动作没有产生执行证据。", retryable=False,
-                        fields=diagnostic.get("fields") or [],
-                        detail=diagnostic.get("detail") or {},
-                        hint=(diagnostic.get("detail") or {}).get("hint")
-                        or self._repair_hint(code)),
-                    budget=self._budget_view(),
-                    next_step=dict(tool="get_test_coverage", arguments={}))
+                    run_id=detail.get("run_id"), outcome=detail.get("outcome"),
+                    design={"status": record.get("status")} if record else None,
+                    note=outcome.note, error=error)
 
     # ------------------------------------------------------------------ read-only evidence
-    def read_view(self, name: str, build, *, refresh: bool = False) -> dict:
+    def read_view(self, name: str, build, *, refresh: bool = False,
+                  query: dict | None = None) -> dict:
         """Return a pointer within a revision and allow explicit recovery after compaction."""
         static = name in {"get_contract", "get_approved_policies"}
         revision = 0 if static else self.generation
-        previous = self.seen.get(name)
+        key = f"{name}:{fingerprint(query)}" if query else name
+        previous = self.seen.get(key)
         repeated = previous is not None and previous["generation"] == revision
         if repeated:
             self.observe_progress(trigger="repeated_read")
         if not refresh and repeated:
             pointer = dict(ok=True, repeated=True, unchanged_since_previous_call=True,
                            **previous, note="复用上文。若旧结果已清理，传 refresh=true。",
-                           next_step=dict(tool=name, arguments={"refresh": True}))
-            if not static:
-                pointer.update(budget=self._budget_view(), evidence_refs=self.evidence_refs())
+                           next_step=dict(tool=name, arguments={"refresh": True, **(query or {})}))
             return pointer
         payload = build()
-        self.seen[name] = dict(generation=revision, sha256=fingerprint(payload))
+        self.seen[key] = dict(generation=revision, sha256=fingerprint(payload))
         return payload
 
     def report_view(self, run_id: str, *, step_offset: int = 0, step_limit: int | None = None,
@@ -1206,7 +1320,7 @@ class AgentSession:
                     failing_checks=[check for check in step["checks"]
                                     if not check["passed"]],
                     conclusion=explain_failure(report), read_only=True,
-                    note="只读复核：不重发写请求，不改写已确认的预期。")
+                    evidence_source="STORED_REPORT")
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -1214,10 +1328,9 @@ class AgentSession:
         text = " ".join(str(value or "").split())
         return text[:limit]
 
-    def _last_design_record(self, group_id) -> dict | None:
-        rows = [row for row in self.summary.get("design_records") or ()
-                if row.get("group_id") == group_id]
-        return rows[-1] if rows else None
+    def _last_design_record(self, group_id, *, since=0) -> dict | None:
+        return next((row for row in reversed((self.summary.get("design_records") or ())[since:])
+                     if row.get("group_id") == group_id), None)
 
     def formal_repair_note(self, group_id: str) -> str | None:
         """The runtime's own repair constraint when the last rejection was a formal defect.
@@ -1320,20 +1433,23 @@ def build_tools(session: AgentSession) -> list:
 
     class RunGroupArgs(BaseModel):
         group_id: str = Field(description=(
-            "分组 id，必须来自 get_test_scope 返回的 groups[].group_id。"))
+            "分组 ID，来自范围页或动作回执中 run_test_group 的参数。"))
         design_note: str = Field(default="", max_length=300, description=(
             "可选：仅在需要重新设计时提供一句新的设计约束（例如已经失败或缺失的前置条件），"
             "不得改变批准范围或断言。"))
 
     class RunObligationArgs(BaseModel):
         candidate_id: str = Field(description=(
-            "候选 id，必须来自 get_test_scope 返回的 candidates[].id；"
-            "已满足或已尝试过的候选不会出现。"))
+            "候选 ID，来自范围页或动作回执中 run_open_obligation 的参数。"))
         design_note: str = Field(default="", max_length=300, description=(
-            "可选：补充一句新的设计约束，用于在失败后重新设计。"))
+            "可选：仅 DESIGN_MORE 可补充设计约束。READ_PROBE 沿用原批准断言。"))
+
+    class ScopeArgs(BaseModel):
+        refresh: bool = Field(default=False, description="旧结果已清理时强制重读。")
+        offset: int = Field(default=0, ge=0, description="使用上一页 next_step 的 offset。")
 
     class RunIdArgs(BaseModel):
-        run_id: str = Field(description="运行 id，必须来自工具结果 cases[].run_id。")
+        run_id: str = Field(description="使用本轮动作回执、覆盖引用或报告的 run_id。")
         operation_id: str | None = Field(default=None, description="只查看此接口的步骤。")
         step_offset: int = Field(default=0, ge=0)
         step_limit: int = Field(default=3, ge=1, le=5)
@@ -1346,35 +1462,57 @@ def build_tools(session: AgentSession) -> list:
     def result(payload) -> str:
         return _json(payload)
 
-    def view(name, build, refresh):
-        payload = session.read_view(name, build, refresh=refresh)
+    def view(name, build, refresh, *, query=None):
+        payload = session.read_view(name, build, refresh=refresh, query=query)
         session.record(name, repeated=bool(payload.get("repeated")), refresh=refresh)
         return result(payload)
 
-    async def contract(refresh: bool = False) -> str:
-        return view("get_contract", session.facts.contract_view, refresh)
-
-    async def policies(refresh: bool = False) -> str:
+    async def contract(refresh: bool = False, operation_id: str | None = None) -> str:
         def build():
-            view = session.facts.policy_view()
-            view["absence_approvals"] = _absence_approvals(session.project)
-            return view
+            data = session.facts.contract_view()
+            del data["target_origin"]
+            if operation_id is not None:
+                data["operations"] = [row for row in data["operations"]
+                                      if row["operation_id"] == operation_id]
+            data["operations_total"] = len(data["operations"])
+            return data
 
-        return view("get_approved_policies", build, refresh)
+        return view("get_contract", build, refresh,
+                    query={"operation_id": operation_id} if operation_id is not None else None)
 
-    async def scope(refresh: bool = False) -> str:
-        return view("get_test_scope", session.scope_view, refresh)
+    async def policies(refresh: bool = False, operation_id: str | None = None) -> str:
+        def build():
+            data = session.facts.policy_view()
+            data["absence_approvals"] = _absence_approvals(session.project)
+            if operation_id is not None:
+                for key in ("policies", "absence_approvals"):
+                    data[key] = [row for row in data[key] if row["operation_id"] == operation_id]
+                data["lifecycles"] = [row for row in data["lifecycles"]
+                                      if operation_id in (row["create"], row["delete"])]
+                data["count"] = len(data["policies"])
+                data["approved_negatives"] = sum(
+                    p.negative is not None and p.operation_id == operation_id
+                    for p in session.project.registry.definitions())
+            return data
+
+        return view("get_approved_policies", build, refresh,
+                    query={"operation_id": operation_id} if operation_id is not None else None)
+
+    async def scope(refresh: bool = False, offset: int = 0) -> str:
+        return view("get_test_scope", lambda: session.scope_view(offset=offset),
+                    refresh, query={"offset": offset} if offset else None)
 
     async def coverage(refresh: bool = False) -> str:
         return view("get_test_coverage", session.coverage_view, refresh)
 
     async def group(group_id: str, design_note: str = "") -> str:
         async with session.business_action_lock:
-            return result(await session.run_group(group_id, design_note))
+            return result(session.action_view(await session.run_group(group_id, design_note)))
 
     async def obligation(candidate_id: str, design_note: str = "") -> str:
         async with session.business_action_lock:
-            return result(await session.run_obligation(candidate_id, design_note))
+            payload = await session.run_obligation(candidate_id, design_note)
+            return result(session.action_view(payload))
 
     async def report(run_id: str, operation_id: str | None = None, step_offset: int = 0,
                      step_limit: int = 3) -> str:
@@ -1388,30 +1526,32 @@ def build_tools(session: AgentSession) -> list:
 
     return [
         StructuredTool.from_function(coroutine=contract, name="get_contract",
-            description="读取已批准的操作目录（方法、路径、是否需要身份）。"),
+            description="读取契约操作和批准标志。可按 operation_id 查看方法、路径和身份要求。"),
         StructuredTool.from_function(coroutine=policies, name="get_approved_policies",
-            description=("读取操作员批准的断言、资源生命周期规则和缺失断言批准（404/410）。"
-                         "这些是唯一允许的业务预期。")),
+            description=("读取操作员批准的断言及生命周期规则，可按 operation_id 缩小。"
+                         "缺失断言（404/410）需满足批准的资源前置条件。")),
         StructuredTool.from_function(coroutine=scope, name="get_test_scope",
-            description=("读取本轮任务类型、已批准义务、可执行分组、候选动作（含精确参数）与预算。"
-                         "先调用它；group_id/candidate_id 只能来自这里。")),
+            args_schema=ScopeArgs,
+            description=("首次读取已批准分组、候选动作和预算。使用各行 next_step；"
+                         "用本页 next_step 翻页，refresh=true 恢复已清理的页。")),
         StructuredTool.from_function(coroutine=coverage, name="get_test_coverage",
-            description=("读取已测量覆盖：满足/未满足义务、已确认异常、资源清理、剩余预算以及"
-                         "确定性完成判据的当前状态。")),
+            description=("按需核对覆盖分母、未满足义务、异常、待清理资源和报告引用。"
+                         "动作回执已经给出当前推进选项。")),
         StructuredTool.from_function(coroutine=group, name="run_test_group",
             args_schema=RunGroupArgs,
-            description=("执行一个分组：设计模型提出用例→确定性预检→仅经 Executor 发送业务请求，"
-                         "创建的资源按已批准删除策略清理。返回用例、run_id 和失败证据。")),
+            description=("处理一个获批分组。仍须通过预检与适用的审批。"
+                         "回执包含派发状态、报告引用和当前 next_actions。")),
         StructuredTool.from_function(coroutine=obligation, name="run_open_obligation",
             args_schema=RunObligationArgs,
-            description=("执行一个仍未满足的候选义务（只读观测或一次受控补测）。"
-                         "candidate_id 只能来自 get_test_scope。")),
+            description=("处理一个获批候选。READ_PROBE 为只读观测，DESIGN_MORE 为受控补测。"
+                         "回执区分拒绝、派发和断言失败，并提供 next_actions。")),
         StructuredTool.from_function(coroutine=report, name="read_test_report",
             args_schema=RunIdArgs,
             description="读取一个真实运行的报告：步骤、断言、清理与失败解释。"),
         StructuredTool.from_function(coroutine=investigate, name="investigate_failure",
             args_schema=InvestigateArgs,
-            description=("对失败步骤做只读复核与失败解释；不重发写请求、不改写预期。")),
+            description=("解释已保存报告中的失败步骤，不发生新派发。"
+                         "需要新的获批只读观测时，选择 READ_PROBE。")),
     ]
 
 
