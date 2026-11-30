@@ -392,6 +392,9 @@ async def run_goal(session, model, *, recursion_limit: int = 40) -> dict:
                 answer=_final_answer(messages), requests=session.requests_used)
 
 
+REQUIRED_READ_SOURCE = "DETERMINISTIC_REQUIRED_READ"
+
+
 def _turns(messages, already=0) -> list[dict]:
     """A compact, secret-free record of what the model said and which tools it called."""
     turns = []
@@ -399,7 +402,11 @@ def _turns(messages, already=0) -> list[dict]:
         kind = getattr(message, "type", None)
         calls = getattr(message, "tool_calls", None) or []
         for call in calls:
-            turns.append(dict(kind="TOOL_CALL", name=call.get("name"), args=call.get("args")))
+            row = dict(kind="TOOL_CALL", name=call.get("name"), args=call.get("args"))
+            if getattr(message, "response_metadata", {}).get(
+                    "agenttest_tool_source") == REQUIRED_READ_SOURCE:
+                row["source"] = REQUIRED_READ_SOURCE
+            turns.append(row)
         if kind == "tool":
             content = getattr(message, "content", "")
             turns.append(dict(kind="TOOL_RESULT", name=getattr(message, "name", None),

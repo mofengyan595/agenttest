@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass
 
 from agenttest.case_diagnostics import public_diagnostic, rejection_error
 from agenttest.deep_harness.loop import (
+    REQUIRED_READ_SOURCE,
     _final_answer,
     _turns,
     catalogue_of,
@@ -47,17 +49,21 @@ from agenttest.obligation_gate import (
     cleanup_state,
     continuation_text,
     formal_code,
+    obligation_state,
     repair_constraint,
 )
+from agenttest.planning_ir import ClauseRole
 from agenttest.product_obligations import (
     approved_scope,
     executed_evidence,
     negative_dispatch_floor,
+    probe_ready,
     supervision_facts,
 )
 from agenttest.report import fingerprint
 from agenttest.step_recovery import StepRecoveryBlocked
 from agenttest.task_completion import (
+    FUNCTIONAL,
     PRE_RELEASE,
     classify_task,
     evaluate,
@@ -104,8 +110,9 @@ ACTION_CHOICES = 4
 CONTEXT_CLEAR_TRIGGER_TOKENS = 8_000
 CLEARED_TOOL_RESULT = "[旧工具结果已清理；按 run_id 或 refresh=true 重新读取]"
 
-SYSTEM_PROMPT = """你是 AgentTest 的接口测试助手。先根据原始目标选读一个相关 Skill，然后调用
-get_test_scope 获取已批准动作。Skill 指导测试方法，授权、断言和完成判据以工具为准。
+SYSTEM_PROMPT = """你是 AgentTest 的接口测试助手。根据原始目标选读相关 Skill。
+首次没有动作回执时用 get_test_scope 获取已批准动作。已有回执时直接使用。
+Skill 指导测试方法，授权、断言和完成判据以工具为准。
 从 next_step 或 next_actions 选择合法参数。动作回执已提供结果、证据和当前候选，无需例行读覆盖。
 需要覆盖明细或证据时再读 get_test_coverage 或 read_test_report。
 refresh=true 可恢复已清理的读取。
@@ -569,6 +576,65 @@ class AgentSession:
                      next_step=dict(tool="run_open_obligation",
                                     arguments={"candidate_id": item["id"]}))
                 for item in candidates]
+
+    def required_initial_read(self) -> str | None:
+        """Prove one mandatory, input-free GET independently of the candidate's uniqueness."""
+        ir = getattr(self.scope, "planning_ir", None)
+        target = self.project.target
+        focus = self.summary.get("focus") or {}
+        if (self.obligations is None or target.allow_mutations or self.ledger.requests
+                or self.scope.state.get("attempts") or self.summary.get("cases")
+                or self._obligation_limit_reached() or not self._action_budget_available()
+                or self._classification()["kind"] != FUNCTIONAL or focus.get("mode") != "selected"
+                or any(self.summary.get(key) for key in (
+                    "questions", "pending_input_questions", "pending_negative_values",
+                    "permission_requirements", "requested_checks", "response_requirements",
+                    "http_status_requirements"))
+                or any(focus.get(key) for key in ("pending_questions", "input_requirements",
+                                                 "input_questions", "expectation_questions"))
+                or not cleanup_state(self.project, self.summary)["proven"]):
+            return None
+        if (ir is None or len(ir.instances) != 1 or len(ir.clauses) != 1
+                or len(ir.normalized_requirements) != 1 or ir.ambiguities or ir.resources
+                or ir.edges or ir.constraints):
+            return None
+        step, = ir.instances
+        clause, = ir.clauses
+        requirement, = ir.normalized_requirements
+        if (clause.role != ClauseRole.REQUEST or step.origin != "FOCUS"
+                or requirement.get("disposition") != "required"
+                or step.source_id != clause.source_id or step.source_quote != clause.text
+                or step.source_quote not in self.text or step.role is not None
+                or step.arguments or step.assertions or step.resource_id or step.phase
+                or ir.order != [step.instance_id]
+                or not re.fullmatch(r"(?:请\s*)?(?:测试|验证)\s*" + re.escape(step.operation_id)
+                                    + r"(?:\s*接口)?[。.!！]?", self.text.strip())):
+            return None
+        state = obligation_state(self.project, self.summary)
+        if state["approved"] != 1 or state["pending_total"] != 1:
+            return None
+        (pending,) = state["pending"]
+        if (pending["operation_id"], pending["policy_id"]) != (step.operation_id, step.policy_id):
+            return None
+        operation = next((op for op in self.project.contract.operations
+                          if op.operation_id == step.operation_id), None)
+        policy = next((p for p in self.project.registry.definitions() if p.id == step.policy_id),
+                      None)
+        if (operation is None or operation.method != "GET" or operation.parameters
+                or "{" in operation.path or operation.request_body or operation.security
+                or step.operation_id in target.credential_inputs or policy is None
+                or policy.roles != [None] or policy.required_bindings
+                or not probe_ready(policy, operation) or policy.assertions.status is None
+                or not all(200 <= code < 300 for code in policy.assertions.status.codes)):
+            return None
+        candidates = self._facts().get("candidates") or ()
+        if len(candidates) != 1:
+            return None
+        candidate, = candidates
+        if (candidate["action"] == "READ_PROBE" and candidate["policies"] == [step.policy_id]
+                and candidate["operations"] == [step.operation_id]):
+            return candidate["id"]
+        return None
 
     def scope_view(self, *, offset: int = 0) -> dict:
         """Approved scope and action selection, with bounded group and candidate pages."""
@@ -1632,7 +1698,7 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
         hook_config,
         wrap_tool_call,
     )
-    from langchain_core.messages import HumanMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from langgraph.errors import GraphRecursionError
     from langgraph.types import Command, interrupt
 
@@ -1767,6 +1833,54 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
         async def aafter_model(self, state, runtime):
             return session.obligation_step(state)
 
+    class RequiredReadMiddleware(AgentMiddleware):
+        """Supply one trusted tool choice and keep the native tool and checkpoint routing."""
+
+        def candidate(self):
+            # Preserve the shared usage stop, a native turn for the read, and room for a reply.
+            if (recovery or hard_model_calls < 2 or session.max_turns < 2
+                    or (durable is not None and (execution is None or durable.hitl is not None))):
+                return None
+            candidate_id = session.required_initial_read()
+            usage_blocked = getattr(journal, "model_usage_blocked", None)
+            if (not candidate_id
+                    or session.svc.environ.get("AGENTTEST_HITL") == "1"
+                    or usage_blocked is None or usage_blocked()
+                    or ledger.max_total_tokens - ledger.known_tokens < min(
+                        model.settings.max_total_tokens,
+                        model.settings.max_input_tokens + model.settings.max_output_tokens)):
+                return None
+            return candidate_id
+
+        async def awrap_model_call(self, request, handler):
+            messages = request.state["messages"]
+            if len(messages) == 1 and isinstance(messages[0], HumanMessage):
+                if candidate_id := self.candidate():
+                    call_id = "call_" + fingerprint((scope.task_id, REQUIRED_READ_SOURCE,
+                                                     candidate_id))[:24]
+                    return AIMessage(content="", tool_calls=[dict(
+                        id=call_id, name="run_open_obligation",
+                        args={"candidate_id": candidate_id})],
+                        response_metadata={"agenttest_tool_source": REQUIRED_READ_SOURCE})
+            return await handler(request)
+
+        async def awrap_tool_call(self, request, handler):
+            last = request.state["messages"][-1]
+            if (not recovery and isinstance(last, AIMessage)
+                    and last.response_metadata.get("agenttest_tool_source")
+                    == REQUIRED_READ_SOURCE):
+                expected = self.candidate()
+                call = request.tool_call
+                if (expected is None or call["name"] != "run_open_obligation"
+                        or call["args"] != {"candidate_id": expected}):
+                    payload = _refusal("REQUIRED_READ_NO_LONGER_ADMISSIBLE",
+                                       "原只读候选的准入已变化。", retryable=False)
+                    session.record("run_open_obligation", requests=0,
+                                   status="REQUIRED_READ_NO_LONGER_ADMISSIBLE")
+                    return ToolMessage(content=_json(session.action_view(payload)),
+                                       name=call["name"], tool_call_id=call["id"])
+            return await handler(request)
+
     middleware = [
         # A busy gateway (concurrency limit, timeout, 5xx) is a transport fact, not a decision:
         # one bounded retry keeps an otherwise healthy run alive. Budget and input rejections are
@@ -1781,6 +1895,7 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
             ClearToolUsesEdit(trigger=CONTEXT_CLEAR_TRIGGER_TOKENS, keep=4,
                               clear_tool_inputs=True, exclude_tools=["read_file"],
                               placeholder=CLEARED_TOOL_RESULT)]),
+        *([RequiredReadMiddleware()] if session.obligations is not None else []),
         # Last in the list, so its after-model node writes ``jump_to`` *before* the limit
         # middleware: a spent budget keeps the last word and is never overridden by the gate.
         *([ObligationGateMiddleware()] if session.obligations is not None else []),

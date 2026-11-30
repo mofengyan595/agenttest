@@ -119,4 +119,5 @@ jobs:
             tests/test_mixed_planning_round3.py tests/test_product_durability.py \
             tests/test_step_recovery.py tests/test_focus_compiler.py \
             tests/test_focus_takeover.py tests/test_product_design_compiler.py \
-            tests/test_multi_model_m1.py tests/test_a1_tool_context.py
+            tests/test_multi_model_m1.py tests/test_a1_tool_context.py \
+            tests/test_a2_required_read.py

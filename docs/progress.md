@@ -2,12 +2,19 @@
 
 长期产品定位、架构决策和阶段依赖见 [AgentTest 长期开发路线图](ROADMAP.md)。本页记录实际交付和验证结果。历史条目中的 `.eduwork/` 指本地归档。
 
+## 2026-11-30 · A2 确定性只读调度
+
+- 仅接管原文与 Planning IR 同时证明的首个必做、匿名、无输入 GET。复用 Deep Agents 原生工具消息、`run_open_obligation`、统一 Executor 和可信账本。候选过期、预算不足及 UNKNOWN 保持原门禁，写入及 HITL 不进入接管。
+- 两个合成契约对照已交付 A1，工具调用 **2 → 1**、脚本化模型调用 **3 → 1**、累计模型消息约减 **70%**，均保持一次请求、1/1 覆盖、同一断言及 `COMPLETE`。真实模型和外部业务 HTTP 为零。SQLite 暂停恢复复用原回执，未重复派发。[A2 报告](agent-deterministic-read-a2.md)
+- A2 专项 **16 passed**，工具与执行门禁定向组 **161 passed**（含部分 A2 专项），Focus、Design 和完成口径定向组 **62 passed**，Ruff 与差异空白检查通过。
+
 ## 2026-11-30 · A1 领域工具与上下文简化
 
 - 修复 `run_open_obligation` 在当前动作无 Design 记录时误用上一条诊断。动作回执直接给出派发状态、证据与当前候选。范围可分页，契约及策略可按操作读取，覆盖明细按需使用。原始报告和义务终止门禁保持。
 - 两个合成契约经脚本化 Deep Agents 和统一 Executor 比较。各减少两次覆盖查询，工具调用 **5 → 3**、模型生成轮次 **6 → 4**，均通过同一组两项只读断言。真实模型、真实业务 HTTP 均为零。下一阶段先验证唯一合法只读候选的调度与停机。[A1 报告](agent-tool-context-a1.md)
 - 定向 pytest **180 passed**，Ruff 与差异空白检查通过。包含原审批、恢复、未知写入和 UNKNOWN 用量回归。
 - 首次交付 CI 暴露负向批次范围兼容问题。恢复剩余与失败策略、修复资格和空下一动作，优先展示已准入的所属批次待测候选。原第三次修复门禁仍由执行入口实时核对。[首次失败作业](https://github.com/mofengyan595/agenttest/actions/runs/46399107104/job/141780614280)
+- A1 已推送至 `master`，提交 `4b9c650` 和 `eaa8878`。最终 SHA `eaa88782e8bde24bfed017e5fb00e20cd64aec54` 的 CI **7/7** 成功。Windows 基础配置首轮的本地回环夹具因 `WinError 10053` 失败，单项重跑通过。[Python 首次运行](https://github.com/mofengyan595/agenttest/actions/runs/46401891263/attempts/1) · [Python 成功运行](https://github.com/mofengyan595/agenttest/actions/runs/46401891263/attempts/2) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/46401891241)
 
 ## 2026-11-30 · M3 多模型兼容性收尾
 
