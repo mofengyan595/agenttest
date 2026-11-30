@@ -10,7 +10,6 @@ import pytest
 from jsonschema import Draft202012Validator
 from test_focus_takeover import observatory_project as observatory_fixture
 from test_focus_takeover import product_policies, scope_reply
-from test_llm_planner import context as planner_context
 from test_product_agent import requires_deep_agents, run_agent, session
 from test_product_design import project
 from test_product_design import settings as fixture_settings
@@ -299,8 +298,10 @@ async def test_structured_transport_preserves_status_when_body_is_withheld(statu
 
     model = OpenAICompatiblePlanner(settings("openai_compatible"),
         transport=httpx.MockTransport(lambda _: httpx.Response(status, stream=WithheldStream())))
+    context = dict(operations=[dict(id="inspect")], policies=[dict(id="approved")],
+                   roles=["reader"], user_task="读取合成登记记录")
     with pytest.raises(PlannerFailure, match=code):
-        await model.generate(planner_context())
+        await model.generate(context)
     assert model.stats.http_status == status and model.stats.error_type == code
     assert model.stats.usage_state == "UNKNOWN" and model.stats.total_tokens is None
     assert model.stats.telemetry.usage_evidence == "BODY_WITHHELD"
