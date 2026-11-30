@@ -212,7 +212,9 @@ def _json(payload, limit: int = MAX_RESULT_BYTES) -> str:
     for key, fields in (
         ("next_actions", ("tool", "arguments", "action", "policies", "policies_total",
                           "required_inputs")),
-        ("groups", ("group_id", "status", "design_blocker", "policies", "next_step")),
+        ("groups", ("group_id", "status", "design_blocker", "policies", "next_step",
+                    "remaining_policy_ids", "failed_policy_ids",
+                    "remaining_case_repair_available")),
         ("candidates", ("id", "action", "policies", "next_step")),
         ("cases", ("case_id", "run_id", "outcome", "status", "cleanup")),
         ("steps", ("step_id", "operation_id", "outcome", "reason")),
@@ -553,21 +555,27 @@ class AgentSession:
             "MEASURED" if key in evidence else "PREFLIGHT_REJECTED" if key in rejected
             else "NOT_COVERED")) for key in policy_ids]
 
-    def _candidate_view(self, facts: dict) -> list[dict]:
+    def _candidate_view(self, facts: dict, groups: list[dict]) -> list[dict]:
         if not self._action_budget_available() or self._obligation_limit_reached():
             return []
+        # Keep the owning group's actionable remainder ahead of other indications when paging.
+        # This includes both same-design repair and an existing formal retry.
+        owned = {key for group in groups if group["next_step"]
+                 for key in group.get("remaining_policy_ids", ())}
+        candidates = sorted(facts.get("candidates") or (),
+                            key=lambda item: owned.isdisjoint(item["policies"]))
         return [dict(id=item["id"], action=item["action"], kind=item["kind"],
                      operations=item["operations"], policies=item["policies"],
                      next_step=dict(tool="run_open_obligation",
                                     arguments={"candidate_id": item["id"]}))
-                for item in facts.get("candidates") or ()]
+                for item in candidates]
 
     def scope_view(self, *, offset: int = 0) -> dict:
         """Approved scope and action selection, with bounded group and candidate pages."""
         facts = self._facts()
         classification = self._classification()
         groups = self._group_view()
-        candidates = self._candidate_view(facts)
+        candidates = self._candidate_view(facts, groups)
         subject = self._subject()
         subject = {key: subject[key] for key in ("basis", "operations", "resolved",
                                                 "whole_project") if key in subject}
@@ -589,8 +597,15 @@ class AgentSession:
             group = {key: row[key] for key in ("group_id", "operations", "status", "design_blocker",
                          "reason", "minimum_requests", "attempts_left", "retry_hint", "next_step")
                      if key in row and row[key] is not None}
-            policies = row.get("remaining_policy_ids", row["policy_ids"])
-            group.update(policies=policies[:SCOPE_PAGE_SIZE], policies_total=len(policies))
+            group["next_step"] = row["next_step"]
+            if "remaining_policy_ids" in row:
+                # A repair consumer needs to distinguish untouched, failed and repairable.
+                group.update({key: row[key] for key in ("remaining_policy_ids", "failed_policy_ids",
+                                                       "remaining_case_repair_available")})
+                group["policies_total"] = len(row["remaining_policy_ids"])
+            else:
+                policies = row["policy_ids"]
+                group.update(policies=policies[:SCOPE_PAGE_SIZE], policies_total=len(policies))
             page.append(group)
         return dict(task=dict(kind=classification["kind"], subject=subject),
                     groups=page, candidates=candidates[offset:end],
@@ -682,7 +697,8 @@ class AgentSession:
         }
         can_suggest = state not in {"ADMISSION_REJECTED", "TOOL_ERROR"} or local_refusal
         if can_suggest and self._action_budget_available():
-            for row in self._group_view():
+            groups = self._group_view()
+            for row in groups:
                 if row["next_step"]:
                     policies = row.get("remaining_policy_ids", row["policy_ids"])
                     action = dict(row["next_step"], operations=row["operations"],
@@ -692,7 +708,7 @@ class AgentSession:
                     choices.append(action)
             choices.extend(dict(row["next_step"], action=row["action"],
                                 policies=row["policies"], operations=row["operations"])
-                           for row in self._candidate_view(facts))
+                           for row in self._candidate_view(facts, groups))
         view["next_actions"] = choices[:ACTION_CHOICES]
         view["next_actions_total"] = len(choices)
         if len(choices) > ACTION_CHOICES:
