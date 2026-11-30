@@ -26,7 +26,7 @@ from pydantic_core import PydanticCustomError
 from agenttest.diagnostics import Diagnostic, Layer, ValidationFailure, schema_diagnostic
 from agenttest.dsl import ArgumentBinding, Scenario, Step
 from agenttest.model_retry import retry_after_seconds
-from agenttest.model_timing import ModelCallTelemetry, model_deadline
+from agenttest.model_timing import ModelCallTelemetry, ModelResponseWithheld, model_deadline
 from agenttest.plan_json import bounded_json
 from agenttest.report import ModelCallStats, Outcome, fingerprint
 from agenttest.safety import StrictModel
@@ -115,6 +115,10 @@ def model_timeout(raw: str | None, default: float = 30.0) -> float:
     return value
 
 
+MODEL_ENV_KEYS = frozenset({"OPENAI_API_KEY", "OPENAI_BASE_URL", "AGENTTEST_MODEL",
+                            "AGENTTEST_MODEL_TIMEOUT"})
+
+
 class ModelSettings(StrictModel):
     model: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:/-]+$", repr=False)
     base_url: str = Field(repr=False)
@@ -164,13 +168,11 @@ class ModelSettings(StrictModel):
 
     @classmethod
     def from_env_file(cls, path: Path, environ: dict[str, str] | None = None):
-        """Read only three literal settings; never execute/interpolate an environment file."""
+        """Read allowlisted literal settings; never execute or interpolate a file."""
         with path.open("rb") as source:
             raw = source.read(65_537)
         if len(raw) > 65_536:
             raise ValueError("Model environment file too large")
-        allowed = {"OPENAI_API_KEY", "OPENAI_BASE_URL", "AGENTTEST_MODEL",
-                   "AGENTTEST_MODEL_TIMEOUT"}
         values = {}
         for line in raw.decode("utf-8-sig").splitlines():
             line = line.strip()
@@ -180,7 +182,7 @@ class ModelSettings(StrictModel):
                 line = line[7:]
             key, separator, value = line.partition("=")
             key = key.strip()
-            if key not in allowed:
+            if key not in MODEL_ENV_KEYS:
                 continue
             if not separator or key in values:
                 raise ValueError("Duplicate or invalid model setting")
@@ -267,6 +269,25 @@ def _require_requirement_bindings(schema):
                 walk(item)
 
     walk(schema)
+
+
+def _complete_empty_array_items(schema: dict) -> None:
+    """Supply the strict wire keyword on empty-only arrays, visiting only schema nodes."""
+    if schema.get("type") == "array" and schema.get("maxItems") == 0:
+        # maxItems still rejects every nonempty array, so the item type adds no constraint.
+        schema.setdefault("items", {"type": "string"})
+    for key in ("properties", "$defs", "patternProperties", "dependentSchemas"):
+        for child in schema.get(key, {}).values():
+            if isinstance(child, dict):
+                _complete_empty_array_items(child)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        for child in schema.get(key, ()):
+            if isinstance(child, dict):
+                _complete_empty_array_items(child)
+    for key in ("items", "additionalProperties", "not", "if", "then", "else", "contains",
+                "propertyNames", "unevaluatedItems", "unevaluatedProperties"):
+        if isinstance(child := schema.get(key), dict):
+            _complete_empty_array_items(child)
 
 
 class DraftStep(StrictModel):
@@ -478,6 +499,14 @@ class OpenAICompatiblePlanner:
         started = time.monotonic()
         try:
             return await self._generate(context, stats, started=started)
+        except ModelResponseWithheld as exc:
+            stats.record_withheld_response(exc.status, started=started)
+            stats.reason = exc.code
+            stats.diagnostic = Diagnostic(layer=Layer.MODEL, code=exc.code,
+                                          detail={"body_withheld": True, "http_status": exc.status})
+            outcome = (Outcome.TEST_INFRA_ERROR if exc.code == "MODEL_SERVICE_ERROR"
+                       else Outcome.TOOL_ERROR)
+            raise PlannerFailure(outcome, exc.code, stats.diagnostic) from None
         except PlannerFailure as exc:
             stats.reason = exc.reason
             stats.diagnostic = exc.diagnostic
@@ -626,6 +655,8 @@ class OpenAICompatiblePlanner:
             payload["response_format"]["json_schema"].pop("strict")
             payload["thinking"] = {"type": "disabled"}
             payload["temperature"] = 0
+        else:
+            _complete_empty_array_items(schema)
         encoded = json.dumps(payload, ensure_ascii=False, separators=separators).encode()
         if settings.api_key.get_secret_value() in encoded.decode():
             raise PlannerFailure(Outcome.TOOL_ERROR, "MODEL_INPUT_REJECTED")

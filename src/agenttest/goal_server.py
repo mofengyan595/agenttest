@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from agenttest.llm_planner import ModelSettings, OpenAICompatiblePlanner
+from agenttest.llm_planner import MODEL_ENV_KEYS, ModelSettings, OpenAICompatiblePlanner
 from agenttest.report import ReportStore
 from agenttest.task_service import TaskService, load_projects
 from agenttest.task_store import TaskStore
@@ -42,15 +42,29 @@ def target_environment(path, environ=None):
     return values
 
 
-def configured_task_service(runs_dir, *, projects=None, model_env=None, generic_intake=False):
+def configured_task_service(runs_dir, *, projects=None, model_env=None, isolated_model_env=None,
+                            generic_intake=False):
     if projects is None:
         registry = os.environ.get("AGENTTEST_PROJECTS_FILE")
         projects = load_projects(Path(registry)) if registry else {}
 
-    def settings_for(project):
+    isolated_settings = None
+    if isolated_model_env is not None:
+        try:
+            isolated_settings = ModelSettings.from_env_file(Path(isolated_model_env), environ={})
+        except (ValueError, OSError):
+            pass  # A broken profile remains unavailable for this service instance.
+
+    def load_settings():
+        if isolated_model_env is not None:
+            if isolated_settings is None:
+                raise ValueError("MODEL_PROFILE_UNAVAILABLE")
+            return isolated_settings
         path = model_env or os.environ.get("AGENTTEST_MODEL_ENV")
-        settings = (ModelSettings.from_env_file(Path(path)) if path
-                    else ModelSettings.from_environment())
+        return ModelSettings.from_env_file(Path(path)) if path else ModelSettings.from_environment()
+
+    def settings_for(project):
+        settings = load_settings()
         return settings.model_copy(update={key: getattr(project.registration.budget, key)
             for key in ("max_input_tokens", "max_output_tokens", "max_total_tokens")})
 
@@ -64,22 +78,22 @@ def configured_task_service(runs_dir, *, projects=None, model_env=None, generic_
 
     def model_status():
         try:
-            path = model_env or os.environ.get("AGENTTEST_MODEL_ENV")
-            ModelSettings.from_env_file(Path(path)) if path else ModelSettings.from_environment()
+            load_settings()
             return "CONFIGURED_MODEL"
         except (ValueError, OSError):
             return "UNAVAILABLE"
 
     def private_input_guard(value):
         try:
-            path = model_env or os.environ.get("AGENTTEST_MODEL_ENV")
-            settings = (ModelSettings.from_env_file(Path(path)) if path
-                        else ModelSettings.from_environment())
+            settings = load_settings()
         except (ValueError, OSError):
             return False
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return settings.api_key.get_secret_value() in text
 
+    target = target_environment(model_env or os.environ.get("AGENTTEST_MODEL_ENV"))
+    if isolated_model_env is not None:
+        target = {key: value for key, value in target.items() if key not in MODEL_ENV_KEYS}
     return TaskService(projects, TaskStore(runs_dir / "tasks.sqlite3"),
         ReportStore(runs_dir), planner,
         synthetic=not generic_intake and os.environ.get("AGENTTEST_SYNTHETIC_TARGETS") == "1",
@@ -94,8 +108,7 @@ def configured_task_service(runs_dir, *, projects=None, model_env=None, generic_
         agent_model_factory=settings_for,
         model_status=model_status, generic_intake=generic_intake,
         private_input_guard=private_input_guard,
-        environ={**target_environment(model_env or os.environ.get("AGENTTEST_MODEL_ENV")),
-                 **{key: os.environ[key] for key in ("AGENTTEST_DURABLE_EXECUTION",
+        environ={**target, **{key: os.environ[key] for key in ("AGENTTEST_DURABLE_EXECUTION",
                     "AGENTTEST_DURABLE_TARGET_EPOCH", "AGENTTEST_DURABLE_PAUSE_AFTER_TOOLS")
                     if key in os.environ}},
         intake_authorized_ips=tuple(filter(None,

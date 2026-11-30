@@ -153,6 +153,15 @@ class ModelCallStats(BaseModel):
             telemetry.usage_evidence = ("UNKNOWN" if "body_complete" in telemetry.stages_ms
                                         else "INCOMPLETE_RESPONSE")
 
+    def record_withheld_response(self, status: int, *, started: float) -> None:
+        """Record header observation at the guard boundary, without response or usage data."""
+        self.http_status = status
+        self.refused = False
+        if self.telemetry is not None:
+            self.telemetry.mark("headers_received", started=started)
+            self.telemetry.mark("body_withheld", started=started)
+            self.telemetry.usage_evidence = "BODY_WITHHELD"
+
     def observed_usage_state(self) -> Literal["NOT_SENT", "REFUSED", "KNOWN", "UNKNOWN"]:
         if self.calls == 0:
             return "NOT_SENT"

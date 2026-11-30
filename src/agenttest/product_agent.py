@@ -1449,6 +1449,7 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
                     tool_calls_ceiling: int | None = None,
                     total_tokens_ceiling: int | None = None,
                     transport=None, model=None, enable_skills: bool = True,
+                    retry_gateway_errors: bool = True,
                     execution=None, obligations: dict | None = None) -> RuntimeResult:
     """Run one product goal through Deep Agents; deterministic code still owns every verdict.
 
@@ -1461,6 +1462,7 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
     ``obligations`` enables the obligation-driven termination gate. The product path always
     passes it; a bare harness call keeps the framework's own stop rule. Its counters
     (``max_continuations``/``max_stalled``) bound how often a closing answer may be refused.
+    Frozen evaluations can disable gateway retries while product calls keep the existing policy.
     """
     from deepagents import create_deep_agent
     from deepagents.backends import StateBackend
@@ -1578,9 +1580,9 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
                 try:
                     return await handler(request)
                 except ModelHarnessError as exc:
-                    eligible = (exc.status in TRANSIENT_STATUSES or
-                                not ledger.usage_unknown and exc.status is None
-                                and _transient_model_error(exc))
+                    eligible = not ledger.usage_unknown and (
+                        exc.status in TRANSIENT_STATUSES or
+                        exc.status is None and _transient_model_error(exc))
                     delay = retry_delay(attempt, exc.retry_after) if eligible else None
                     if delay is None:
                         raise
@@ -1613,7 +1615,8 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
         # A busy gateway (concurrency limit, timeout, 5xx) is a transport fact, not a decision:
         # one bounded retry keeps an otherwise healthy run alive. Budget and input rejections are
         # deterministic, so they are never retried and keep their stop reason.
-        GatewayRetryMiddleware(max_retries=2, on_failure="error"),
+        *([GatewayRetryMiddleware(max_retries=2, on_failure="error")]
+          if retry_gateway_errors else []),
         ModelCallLimitMiddleware(run_limit=hard_model_calls, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=hard_tool_calls, exit_behavior="end"),
         *(ToolCallLimitMiddleware(tool_name=name, run_limit=limit, exit_behavior="continue")
@@ -1813,6 +1816,8 @@ async def run_agent(scope, tasks, settings, *, max_turns: int = 16,
                          retry_after=exc.retry_after)
         else:
             stop_reason, error = STOP_MODEL_ERROR, dict(code=str(exc))
+            if exc.status is not None:
+                error["http_status"] = exc.status
     except Exception as exc:  # a framework failure is reported, never turned into success
         stop_reason, error = STOP_RUNTIME_ERROR, dict(code=type(exc).__name__,
                                                       message=str(exc)[:300])

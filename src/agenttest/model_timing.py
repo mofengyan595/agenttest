@@ -13,7 +13,7 @@ DeadlineSource = Literal["REQUEST_DEADLINE", "FOCUS_DEADLINE", "DESIGN_DEADLINE"
 Interruption = Literal[DeadlineSource, "HTTPX_CONNECT", "HTTPX_READ", "HTTPX_WRITE",
                        "HTTPX_POOL", "USER_CANCELLED", "SERVICE_SHUTDOWN", "UNKNOWN"]
 Stage = Literal["request_prepared", "dispatch_started", "headers_received", "first_body_chunk",
-                "body_complete", "json_parsed", "usage_validated", "call_ended"]
+                "body_complete", "body_withheld", "json_parsed", "usage_validated", "call_ended"]
 _deadlines = ContextVar[tuple[tuple[asyncio.Timeout, DeadlineSource], ...]](
     "model_deadlines", default=())
 
@@ -23,12 +23,29 @@ class ModelCancellation(Enum):
     SHUTDOWN = "SERVICE_SHUTDOWN"
 
 
+class ModelResponseWithheld(Exception):
+    """A trusted transport guard observed HTTP headers and discarded the response body."""
+
+    def __init__(self, status: int):
+        super().__init__("MODEL_RESPONSE_BODY_WITHHELD")
+        self.status = status
+
+    @property
+    def code(self) -> str:
+        if self.status == 200:
+            return "MODEL_SECRET_OUTPUT"
+        if self.status == 429 or self.status >= 500:
+            return "MODEL_SERVICE_ERROR"
+        return "MODEL_API_ERROR"
+
+
 class ModelCallTelemetry(BaseModel):
     """Elapsed milliseconds since this local call started, never provider timestamps."""
 
     stages_ms: dict[Stage, float] = Field(default_factory=dict)
     interruption_source: Interruption | None = None
     usage_evidence: Literal["VALIDATED", "INCOMPLETE_RESPONSE", "RESPONSE_PARSE_FAILED",
+                            "BODY_WITHHELD",
                             "USAGE_MISSING", "USAGE_INVALID", "USAGE_TOTAL_MISMATCH",
                             "UNKNOWN"] | None = None
 

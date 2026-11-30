@@ -18,7 +18,8 @@ from agenttest.task_service import TaskService
 from agenttest.task_store import TaskStore
 
 
-def workspace(root: Path, *, demo=False, projects_file=None, model_env=None):
+def workspace(root: Path, *, demo=False, projects_file=None, model_env=None,
+              isolated_model_env=None):
     repository = Path(__file__).resolve().parents[1]
     if not demo:
         from agenttest.goal_server import configured_task_service
@@ -29,6 +30,7 @@ def workspace(root: Path, *, demo=False, projects_file=None, model_env=None):
         return configured_task_service(root,
             projects=load_projects(Path(registry)) if registry else {},
             model_env=model_env or (default_env if default_env.is_file() else None),
+            isolated_model_env=isolated_model_env,
             generic_intake=True)
     profiles = {key: repository / "examples/trusted-testing/projects" / key
                 / "registered.project.json" for key in ("tickets", "courses")}
@@ -44,13 +46,17 @@ def main():
     parser.add_argument("--data", type=Path)
     parser.add_argument("--demo", action="store_true", help="Explicit offline simulation")
     parser.add_argument("--projects", type=Path, help="Optional server-owned project registry")
-    parser.add_argument("--model-env", type=Path, help="Server-owned model settings file")
+    model_config = parser.add_mutually_exclusive_group()
+    model_config.add_argument("--model-env", type=Path, help="Model settings with env overrides")
+    model_config.add_argument("--isolated-model-env", type=Path,
+                              help="Read model and credential from one file without env overrides")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         raise ValueError("LOCAL_PORT_REQUIRED")
     data = args.data or Path("runs/web-workspace-demo" if args.demo else "runs/product-workspace")
     service = workspace(data.absolute(), demo=args.demo,
-                        projects_file=args.projects, model_env=args.model_env)
+                        projects_file=args.projects, model_env=args.model_env,
+                        isolated_model_env=args.isolated_model_env)
     origins = DEFAULT_ORIGINS | frozenset({f"http://127.0.0.1:{args.port}",
                                           f"http://localhost:{args.port}"})
     app = create_app(service.reports.root, task_service=service, allowed_origins=origins)

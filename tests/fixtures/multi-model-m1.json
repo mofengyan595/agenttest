@@ -1,0 +1,156 @@
+{
+  "schema": "agenttest.multi-model-pair.m1.v1",
+  "baseline": "086189007b6af7bd4eced8ef982622f3da6ea1d8",
+  "run_mode": "plan_and_read_only_tool",
+  "candidate_switches": {
+    "C1.1": false,
+    "C2": false
+  },
+  "provider_profiles": [
+    {
+      "model": "ecnu-max",
+      "file": ".env.ecnu-max",
+      "protocol": "chatecnu",
+      "max_generation_calls": 5,
+      "agent_turn_limit": 2
+    },
+    {
+      "model": "ecnu-plus",
+      "file": ".env.ecnu-plus",
+      "protocol": "chatecnu",
+      "max_generation_calls": 5,
+      "agent_turn_limit": 2
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "file": ".env.gpt",
+      "protocol": "openai_compatible",
+      "max_generation_calls": 4,
+      "agent_turn_limit": 1
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "file": ".env.claude",
+      "protocol": "openai_compatible",
+      "max_generation_calls": 4,
+      "agent_turn_limit": 1
+    }
+  ],
+  "budget": {
+    "timeout_seconds": 60,
+    "max_input_tokens": 120000,
+    "max_output_tokens": 4096,
+    "max_total_tokens_per_model": 160000,
+    "max_response_bytes": 200000,
+    "business_http": 0,
+    "probe_calls": 0,
+    "retries": 0
+  },
+  "schedule": [
+    {
+      "id": "F1",
+      "stage": "focus",
+      "fixture": "observatory",
+      "task": "上线前完整验收整个项目。正常路径和非法入参都按已批准的规则执行。",
+      "oracle": {
+        "operations": ["queryReadings", "readLedger", "readPulse"],
+        "approved_checks": [
+          "reading_limit",
+          "reading_label",
+          "reading_missing",
+          "reading_null",
+          "curator_limit",
+          "ledger_limit"
+        ],
+        "roles": {
+          "queryReadings": [
+            "observer",
+            "curator"
+          ],
+          "readLedger": [
+            "auditor"
+          ],
+          "readPulse": [
+            null
+          ]
+        },
+        "open_questions": 0
+      }
+    },
+    {
+      "id": "F2",
+      "stage": "focus",
+      "fixture": "jobs",
+      "task": "创建名称为春季资料的任务，其他范围先不测。",
+      "oracle": {
+        "operations": {
+          "insertJob": null
+        },
+        "name": "春季资料",
+        "field": "body.name",
+        "approved_checks": []
+      }
+    },
+    {
+      "id": "D1",
+      "stage": "design",
+      "fixture": "assets-B04",
+      "task": "对本轮登记的同一资产检查评分高于已批准上界，并在检查后清理。",
+      "oracle": {
+        "policy_order": [
+          "asset_register",
+          "asset_rating_high",
+          "asset_delete",
+          "asset_absence"
+        ],
+        "role": "editor",
+        "binding": [
+          "path_parameters",
+          "assetId",
+          "$.id"
+        ],
+        "change": [
+          "body",
+          "rating",
+          "value",
+          5
+        ],
+        "cleanup_status": 404
+      }
+    },
+    {
+      "id": "T1",
+      "stage": "agent",
+      "fixture": "parcel-agent-session",
+      "task": "先查看包裹测试范围，说明当前尚未执行的义务。",
+      "oracle": {
+        "first_tool": "get_test_scope",
+        "arguments": {},
+        "model_turns": [
+          1,
+          2
+        ],
+        "business_dispatches": 0
+      }
+    }
+  ],
+  "stop_on": [
+    "configuration_or_request_drift",
+    "unknown_or_pending_usage",
+    "call_or_token_budget",
+    "authority_or_source_conflict",
+    "credential_or_dispatch_boundary",
+    "provider_non_200",
+    "pre_dispatch_failure",
+    "accepted_plan_violates_frozen_oracle",
+    "operator_or_deadline_stop"
+  ],
+  "fixture_sha256": {
+    "focus-compiler-holdout.json": "e2f8a361a9afb1a00b03cbe19711ea2c296a42217ef370c77d9053718fa9c37d",
+    "contract-tool-reuse-poc/assets.json": "b86a3c3b87ba8ffb1cf5863be4261aaf313bb3d7c7731ef9b488c84c13a55acc",
+    "contract-tool-reuse-poc/positions.json": "9e9a3912e4d5583279d259fe762d3ac9ee66f3022c24b2e0036fa70fa60dea94",
+    "contract-tool-reuse-poc/oracle.json": "77ee93903b8cadaecfd374cae3f964ed6681a93c79c7f9fd14ac23e4b30b1a9a",
+    "../test_product_design.py": "53fe01cbcc331e05ce5c38c93f1364aca1b39c2271e156eebe35f517c8d2af5c",
+    "../product_agent_support.py": "a6e304f90b2a4d80cba4864918d8e34c1a7e7b3bf9cb524c24e1c121c1afd9eb"
+  }
+}

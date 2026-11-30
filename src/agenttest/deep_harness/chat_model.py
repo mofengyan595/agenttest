@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 
 from agenttest.llm_planner import ModelSettings, provider_request_id, safe_provider_id, timeout_kind
 from agenttest.model_retry import retry_after_seconds
-from agenttest.model_timing import ModelCallTelemetry
+from agenttest.model_timing import ModelCallTelemetry, ModelResponseWithheld
 from agenttest.report import ModelCallStats, fingerprint
 
 # Closed error taxonomy; a caller can branch on these without parsing prose.
@@ -369,6 +369,9 @@ class EcnuxChatModel(BaseChatModel):
                             "MODEL_GATEWAY_RATE_LIMIT" if response.status_code == 429 else "",
                             status=response.status_code,
                             retry_after=retry_after_seconds(response.headers.get("Retry-After")))
+        except ModelResponseWithheld as exc:
+            stats.record_withheld_response(exc.status, started=telemetry_started)
+            raise ModelHarnessError(exc.code, status=exc.status) from None
         except (httpx.TimeoutException, TimeoutError) as exc:
             stats.timeout_kind = timeout_kind(exc)
             telemetry.transport_timeout(stats.timeout_kind)
@@ -395,7 +398,10 @@ class EcnuxChatModel(BaseChatModel):
         """Validate the provider's usage block; a missing or inconsistent block is UNKNOWN."""
         if stats.telemetry is not None:
             stats.telemetry.observe_usage(data, started=started)
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            stats.reason = MODEL_USAGE_UNKNOWN
+            return None
         counts = [usage.get(key) for key in ("prompt_tokens", "completion_tokens",
                                              "total_tokens")]
         if any(type(value) is not int or value < 0 for value in counts):
@@ -417,18 +423,28 @@ class EcnuxChatModel(BaseChatModel):
     def _message(self, data: dict, message: dict, index: int,
                  stats: ModelCallStats, *, started: float) -> AIMessage:
         usage = self._usage(data, stats, started=started)
+        if not isinstance(message, dict):
+            raise ModelHarnessError(MODEL_INVALID_RESPONSE, "message")
         choice = data["choices"][0]
         finish = choice.get("finish_reason")
         if finish == "length":
             raise ModelHarnessError(MODEL_OUTPUT_TRUNCATED)
         if message.get("refusal") or finish == "content_filter":
             raise ModelHarnessError(MODEL_REFUSAL)
-        content = message.get("content") or ""
+        content = message.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise ModelHarnessError(MODEL_INVALID_RESPONSE, "content")
         if self.settings.api_key.get_secret_value() in content:
             raise ModelHarnessError(MODEL_SECRET_OUTPUT)
         calls = parse_tool_calls(message, index)
+        if calls and usage is None:
+            # The graph can dispatch tools as soon as it receives an AIMessage.
+            raise ModelHarnessError(MODEL_USAGE_UNKNOWN)
         stats.output_sha256 = fingerprint(content)
-        stats.reason = "MODEL_OUTPUT_RECEIVED"
+        if usage is not None:
+            stats.reason = "MODEL_OUTPUT_RECEIVED"
         return AIMessage(content=content, tool_calls=calls,
                          response_metadata={"finish_reason": finish,
                                             "model": data.get("model")},
