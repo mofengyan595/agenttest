@@ -7,11 +7,12 @@ from pathlib import Path
 
 import httpx
 import pytest
+from jsonschema import Draft202012Validator
 from test_project_inventory import proposed_setup
 
 from agenttest.contracts import summarize_openapi
 from agenttest.generic_intake import build_generic_project
-from agenttest.llm_planner import ModelSettings
+from agenttest.llm_planner import ModelSettings, PlannerFailure
 from agenttest.product_design import TestDesignModel as DesignModel
 from agenttest.product_design import design_context, design_groups
 
@@ -69,13 +70,23 @@ def test_development_parcel_design_context_stays_inside_one_bounded_request():
     setup.approve_negative_tests = True
     project = build_generic_project("parcels", json.dumps(targets.document("parcels")),
                                     contract, setup, environ={})
-    model = DesignModel(ModelSettings(model="offline", base_url="https://unit.invalid/v1",
+    settings = ModelSettings(model="offline", base_url="https://unit.invalid/v1",
         api_key="offline-only-private-key", max_input_tokens=60_000, max_output_tokens=8192,
-        max_total_tokens=70_000), profile="generic")
+        max_total_tokens=70_000)
+    model = DesignModel(settings, profile="generic")
     group = design_groups(project)[0]
     context = design_context(project, "新建后读取、修改并删除测试包裹", group, 40, 6)
-    model.prepare_request(context)
-    assert model.stats.input_token_upper_bound <= 60_000
+    request = model.prepare_request(context)
+    assert len(request) + 512 == model.stats.input_token_upper_bound <= 60_000
+    schema = json.loads(request)["response_format"]["json_schema"]["schema"]
+    Draft202012Validator.check_schema(schema)
+    question = schema["$defs"]["DesignQuestion"]["anyOf"][0]["properties"]["status_choices"]
+    assert question["items"] == {"type": "string"} and question["maxItems"] == 0
+
+    below = settings.model_copy(update={"max_input_tokens": len(request) + 511})
+    bounded = DesignModel(below, profile="generic")
+    with pytest.raises(PlannerFailure, match="MODEL_TOKEN_BUDGET"):
+        bounded.prepare_request(context)
 
 
 @pytest.mark.asyncio

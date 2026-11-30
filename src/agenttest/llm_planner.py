@@ -271,23 +271,26 @@ def _require_requirement_bindings(schema):
     walk(schema)
 
 
-def _complete_empty_array_items(schema: dict) -> None:
+def _complete_empty_array_items(schema: dict) -> bool:
     """Supply the strict wire keyword on empty-only arrays, visiting only schema nodes."""
-    if schema.get("type") == "array" and schema.get("maxItems") == 0:
+    changed = (schema.get("type") == "array" and schema.get("maxItems") == 0
+               and "items" not in schema)
+    if changed:
         # maxItems still rejects every nonempty array, so the item type adds no constraint.
-        schema.setdefault("items", {"type": "string"})
+        schema["items"] = {"type": "string"}
     for key in ("properties", "$defs", "patternProperties", "dependentSchemas"):
         for child in schema.get(key, {}).values():
             if isinstance(child, dict):
-                _complete_empty_array_items(child)
+                changed |= _complete_empty_array_items(child)
     for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
         for child in schema.get(key, ()):
             if isinstance(child, dict):
-                _complete_empty_array_items(child)
+                changed |= _complete_empty_array_items(child)
     for key in ("items", "additionalProperties", "not", "if", "then", "else", "contains",
                 "propertyNames", "unevaluatedItems", "unevaluatedProperties"):
         if isinstance(child := schema.get(key), dict):
-            _complete_empty_array_items(child)
+            changed |= _complete_empty_array_items(child)
+    return changed
 
 
 class DraftStep(StrictModel):
@@ -647,6 +650,7 @@ class OpenAICompatiblePlanner:
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": name, "strict": True, "schema": schema}},
         }
+        added_items = False
         if settings.protocol == "chatecnu":
             # School documentation specifies max_tokens and constraint decoding via json_schema.
             # Do not send undocumented store/max_completion_tokens/strict switches.
@@ -656,15 +660,21 @@ class OpenAICompatiblePlanner:
             payload["thinking"] = {"type": "disabled"}
             payload["temperature"] = 0
         else:
-            _complete_empty_array_items(schema)
+            added_items = _complete_empty_array_items(schema)
         encoded = json.dumps(payload, ensure_ascii=False, separators=separators).encode()
+        input_limit = min(settings.max_input_tokens,
+                          settings.max_total_tokens - settings.max_output_tokens)
+        if added_items and len(encoded) + 512 > input_limit:
+            # Keep tight requests within their original budget by sharing identical schemas.
+            from agenttest.product_schema import share_repeated_schemas
+
+            share_repeated_schemas(schema)
+            encoded = json.dumps(payload, ensure_ascii=False, separators=separators).encode()
         if settings.api_key.get_secret_value() in encoded.decode():
             raise PlannerFailure(Outcome.TOOL_ERROR, "MODEL_INPUT_REJECTED")
         # UTF-8 bytes plus envelope margin conservatively bound input tokens without a tokenizer.
         self.stats.input_token_upper_bound = len(encoded) + 512
-        if (self.stats.input_token_upper_bound > settings.max_input_tokens
-                or self.stats.input_token_upper_bound + settings.max_output_tokens
-                > settings.max_total_tokens):
+        if self.stats.input_token_upper_bound > input_limit:
             raise PlannerFailure(Outcome.TEST_INFRA_ERROR, "MODEL_TOKEN_BUDGET")
         self.stats.request_bytes = len(encoded)
         self.stats.request_sha256 = fingerprint(payload)
