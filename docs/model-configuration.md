@@ -1,8 +1,33 @@
-# 模型配置与调用边界（2A / 4A / 4B）
+# 模型配置与调用边界
+
+## M1 配置隔离与协议
+
+原 `.env` 仍是网页默认配置。默认和 `--model-env` 路径按原规则逐项使用进程环境覆盖文件。进行多模型对照时，启动独立工作区并挑选一份本地模型文件。
+
+| 本地模型文件 | 模型 | 协议 |
+| --- | --- | --- |
+| `.env.ecnu-max` | `ecnu-max` | ECNU |
+| `.env.ecnu-plus` | `ecnu-plus` | ECNU |
+| `.env.gpt` | `gpt-6.2-sol` | 普通 Chat Completions 兼容 |
+| `.env.claude` | `claude-sonnet-5-5` | 普通 Chat Completions 兼容 |
+
+```powershell
+.\.venv\Scripts\python.exe scripts/serve_web_workspace.py --isolated-model-env .env.ecnu-max --data runs/m1-ecnu-max --port 18012
+```
+
+`--isolated-model-env` 固定服务启动时读到的模型、Base URL、Key 与可选超时。模型设置忽略进程覆盖，独立文件缺字段或无效时服务显示不可用。工作区的目标账号仍按既有规则读取默认 `.env` 和进程变量。切换模型须重新启动并选择另一文件。脚本内的隔离等价入口为 `ModelSettings.from_env_file(path, environ={})`。Git 忽略默认和分模型文件，请保留密钥于本地。文件只允许读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`AGENTTEST_MODEL`、`AGENTTEST_MODEL_TIMEOUT`，协议按配置的 Base URL 识别。
+
+以上命令仅说明如何指定服务配置。实际发送取决于后续启动任务，付费模型和真实评测需单独授权。ECNU 用于日常开发和主评测，任务预算、超时及 UNKNOWN 门禁均生效。GPT 和 Claude 的网关声明目前仅覆盖兼容 Chat Completions，结构化输出、Token 参数和多轮 Tool Calling 仍需在受控预算内验证。[M1 证据与冻结方案](multi-model-compatibility-m1.md)
+
+## M3 严格 Schema 与用量恢复
+
+普通兼容协议的 Focus/Design 请求补全严格 Schema 中只允许空数组的 `items`，业务约束与本地解码规则保持一致。ECNU 仍使用原非严格包络。本地传输扣留正文前已观测的 HTTP 状态可留在脱敏遥测中。没有可信用量时维持 UNKNOWN，停止续轮及重试。标准兼容请求、结构化语义和两轮工具消息均有离线回归。修复后尚未向真实网关发出验证请求。[M3 证据](multi-model-compatibility-m3.md)
+
+产品工作区内的未决 UNKNOWN/PENDING 在停机重启后继续生效。已终结任务的 UNKNOWN 由操作员按原调用 ID、任务 ID 和请求摘要附核验回执，或在明确授权下走单条例外。原 UNKNOWN 不改写，后续仍重新预留预算。更换配置、重建账本或估算用量均不可替代核销。M2 冻结实验使用独立归档，ECNU 和 Claude 的两条历史 UNKNOWN 仍未处理。[人工例外证据](rw-lifecycle-usage-exception-20261109.md) · [M3 恢复审查](multi-model-compatibility-m3.md#unknown-用量与恢复)
 
 ## 当前网页产品入口（2026-10-28）
 
-下文2A/4A/4B为历史命令与评测边界，结果保持原样。当前网页用
+本节及下文 2A/4A/4B 记录历史命令与评测边界，结果保持原样。该阶段网页用
 `scripts/serve_web_workspace.py`或`scripts/start_colleague_lab.py`启动时读取本机`.env`，
 进程环境优先，不读取目标账号到模型设置。本轮本机配置现为同一服务上的`ecnu-max`；
 `ecnu-plus`的超时、失败和未知用量全部保留。两模型开发任务不同，不能据此宣称受控性能提升。
