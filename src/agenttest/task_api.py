@@ -75,9 +75,9 @@ async def body(request, model, limit=12_000, *, scoped_intake=False):
         if scoped_intake and len(data) > 1_100_000:
             raise HTTPException(413, "Task input too large") from None
         raise HTTPException(422, "Task input rejected") from None
-    if (scoped_intake and len(data) > 1_100_000
-            and (not isinstance(payload, dict) or not isinstance(payload.get("contract_subset"), dict))):
-        raise HTTPException(413, "Task input too large")
+    if scoped_intake and len(data) > 1_100_000:
+        if not isinstance(payload, dict) or not isinstance(payload.get("contract_subset"), dict):
+            raise HTTPException(413, "Task input too large")
     try:
         return model.model_validate(payload)
     except (ValueError, TypeError, RecursionError):
