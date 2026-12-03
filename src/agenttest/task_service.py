@@ -569,6 +569,11 @@ class TaskService:
     def task_view(self, row):
         """Publish export eligibility without producing files or running requests."""
         summary = row["summary"]
+        if row["status"] in {"CANCELLED", "INTERRUPTED"} and summary.get("fixed_results"):
+            for item in summary["fixed_results"]:
+                if item["status"] == "RUNNING":
+                    item.update(status="BLOCKED", reason="FIXED_RUN_STOPPED_NO_REPLAY")
+            summary["fixed_counts"] = self.saved.counts(summary["fixed_results"])
         runs = [summary["run_id"]] if summary.get("run_id") else []
         runs += [c["run_id"] for c in summary.get("cases", []) if c.get("run_id")]
         if row["status"] in {"CANCELLED", "INTERRUPTED"}:

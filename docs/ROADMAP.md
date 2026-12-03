@@ -27,7 +27,7 @@ AgentTest 面向经授权的 API 测试环境，目标是成为通用的 AI API 
 | **1. 稳定性与可靠性** | 提高意图、规划、结构化输出和工具调用质量。改进确定性编译、限定的局部修复、故障隔离、模型服务异常、长任务预算和完成语义。持续完善 HITL、Checkpoint、恢复、清理、可信证据和未知写入防重放。用多种任务与故障验证稳定性。 | 已有可信执行、审批、部分跨进程恢复及 C1.1 离线接管候选。P3-B2.8 复杂发布 0/5、NO-GO，五轮安全审计通过。安全、完整覆盖、业务断言和模型可用性需要分别度量。[C1.1](deterministic-focus-compiler-c11.md) · [P3-B2.8](deepagents-model-reliability-p3b28.md) |
 | **2. 通用性与跨项目泛化** | 支持不同 OpenAPI、身份、依赖和生命周期，覆盖功能、权限、异常、跨接口生命周期及探索性任务。接入经确认的业务知识；让独立陌生项目、需求改写和留出集挑战现有规则，避免按项目和历史失败写分支。 | 现有通用契约和批准策略有多个开发域的证据。CourseInsight 首次 3/10 完整、18/26 实测，含修复复验后实际覆盖 26/26；C1 第二契约验证的是离线映射。架构可表达多领域，真实泛化程度仍需独立评测。[真实联调](courseinsight-colleague-delivery.md) · [Eval v2](agent-eval-v2.md) |
 | **3. 多模型适配与泛化** | 统一接入与能力描述，探测结构化输出、Tool Calling、上下文和用量证据。按模型能力调整策略，联合衡量质量、Token、延迟与费用。用相同冻结请求跨模型独立对照。 | 保留现有兼容接口与 ecnu-max 运行路径，历史也有其他服务别名记录。缺少可归因的同任务跨模型胜负。优先复用冻结 Focus/Design 请求小样本筛查，模型特例限于适配层的已证实差异。[模型配置](model-configuration.md) · [配对方案](architecture-and-roadmap-review.md#建议的最小配对实验) |
-| **4. 回归测试与测试资产** | 从 Agent 测试沉淀已验证计划、版本、依赖、断言依据、覆盖和证据。支持固定 pytest 导出与无模型重复执行，比较历史覆盖和契约变化，评估接入 CI/CD 的维护收益。 | Web 已保存测试、离线重跑和合格 JSON 场景导出已演示。动态 Agent 生成与固定回归的结果、成本和人工审查分别记录。资产版本差异、批量维护以及 CI/CD 工作流仍待验证。[固定回归](regression-export.md) · [演示基线](product-demo-and-delivery-baseline.md) |
+| **4. 回归测试与测试资产** | 从 Agent 测试沉淀已验证计划、版本、依赖、断言依据、覆盖和证据。支持固定 pytest 导出与无模型重复执行，比较历史覆盖和契约变化，评估接入 CI/CD 的维护收益。 | R1 完成同项目资产批次、原报告与版本检查、按回执汇总、配置失效和无模型 pytest CI 示例。跨契约证据包含只读和同资源写入清理；维护成本先按实际操作和模型用量记录。[固定回归](regression-export.md) · [R1 证据](regression-assets-and-ci-r1.md) |
 | **5. Web 工作台与产品体验** | 管理项目、环境、身份、业务知识与策略。支持多轮交互、长任务状态、实时进度、工具调用和 Trace、批准/拒绝、中断/恢复、失败调查、报告、测试资产、模型配置和预算。持续优化状态表达和交互一致性。 | 已有接入、任务、报告、取消和固定回归。W1 的审批、同任务恢复和未知写入复核已通过本机验收。完整 Trace 交互、独立新项目及部署放行待验证。[W1 阶段报告](web-approval-recovery-w1.md) · [独立准入方案](architecture-and-roadmap-review.md#建议为-p3-b3-另设安全准入协议) |
 | **6. Agent 自主能力与主流技术实践** | 持续完善 Deep Agents Harness、Agent Loop、Skills、Context Engineering、MCP、Planning IR、结构化工具调用、Checkpoint、HITL、Tracing、Observability、Evals、隔离与安全控制。提升在合法候选中自主选路、调查、归纳和停止的质量。 | 带工具循环和 Skills 的运行时已接入，范围、工具和终止有可信门禁。MCP 已有受限对外入口；广泛自主发现和调用外部工具、跨 Agent 协作及通用探索仍待评估。[运行时](deepagents-product-runtime-p2.md) · [Skills 与上下文](deepagents-skills-context-p3a.md) · [MCP](mcp-guide.md) |
 
@@ -118,6 +118,7 @@ flowchart LR
 
 - **方向与价值。** 全部方向。把可用的 Agent 工作台、隔离执行、资产复用及成本控制组合成可维护的交付。
 - **内容与前置。** 汇合已各自验收的规划、Web、证据和回归切片，比较重复执行、契约变化与长任务开销；按收益选择 CI/CD 小试点。已有固定回归可立即作为集成基线，复杂发布另按研究门槛。
+- **R1 与 E1。** 浏览器已从已通过任务保存资产、批量复测并下载 pytest，正常、业务故障及漂移三臂按原断言核对。下一步先审查 R1，再冻结 Eval v2 产品入口适配和隔离开发对照。正式留出需独立审核；四模型只按新批准预算启动。[R1](regression-assets-and-ci-r1.md) · [E1](e1-product-evaluation-plan.md)
 - **验收与停点。** 复现从接入到规划、审批、调查、报告、资产再运行的已支持流程。报告未覆盖领域和实际代价，达到当前交付范围即收尾；缺独立证据的能力维持实验。暂缓无需求的大规模部署、迁移存储和重复内核。[演示基线](product-demo-and-delivery-baseline.md) · [回归资产](regression-export.md)
 
 ## 尚待评估的技术

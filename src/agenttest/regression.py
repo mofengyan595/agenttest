@@ -235,7 +235,9 @@ def export_regression(output: Path, runtime: RegressionRuntime, scenario: Scenar
     return manifest
 
 
-def load_regression(directory: Path) -> tuple[RegressionManifest, Scenario]:
+def read_regression_bundle(directory: Path
+                           ) -> tuple[RegressionManifest, Scenario, dict[str, bytes]]:
+    """Return only the validated, pinned bundle files, including the original manifest bytes."""
     path = directory.absolute()
     if ".." in directory.parts:
         raise ValueError("REGRESSION_INPUT_INVALID")
@@ -247,7 +249,8 @@ def load_regression(directory: Path) -> tuple[RegressionManifest, Scenario]:
                 raise ValueError("REGRESSION_FILE_TOO_LARGE")
             return raw
 
-        manifest = RegressionManifest.model_validate_json(read("manifest.json"))
+        manifest_bytes = read("manifest.json")
+        manifest = RegressionManifest.model_validate_json(manifest_bytes)
         if set(manifest.files) != {"scenario.json", "README.md", manifest.test_module}:
             raise ValueError("REGRESSION_FILE_SET_INVALID")
         files = {name: read(name) for name in manifest.files}
@@ -260,11 +263,16 @@ def load_regression(directory: Path) -> tuple[RegressionManifest, Scenario]:
         scenario = Scenario.model_validate_json(files["scenario.json"])
     if fingerprint(scenario.model_dump()) != manifest.scenario_sha256:
         raise ValueError("REGRESSION_PLAN_CHANGED")
+    return manifest, scenario, {**files, "manifest.json": manifest_bytes}
+
+
+def load_regression(directory: Path) -> tuple[RegressionManifest, Scenario]:
+    manifest, scenario, _ = read_regression_bundle(directory)
     return manifest, scenario
 
 
-async def run_regression(directory: Path, runtime: RegressionRuntime) -> RunReport:
-    """A fresh operator-plan execution, never a continuation of the source run."""
+def prepare_regression(directory: Path, runtime: RegressionRuntime):
+    """Validate a fixed bundle without dispatching any part of its plan."""
     if not isinstance(runtime.transport, httpx.AsyncBaseTransport):
         raise ValueError("REGRESSION_EXPLICIT_TRANSPORT_REQUIRED")
     manifest, scenario = load_regression(directory)
@@ -274,17 +282,20 @@ async def run_regression(directory: Path, runtime: RegressionRuntime) -> RunRepo
         # Old TaskContract exports remain reproducible as isolated ASGI/Mock fixtures only.
         # They cannot bypass the lifecycle gate by selecting a real HTTP transport.
         from agenttest.goal_suite import BudgetTransport
-        from agenttest.saved_tests import GuardedSyntheticTransport
-
         transport = runtime.transport
-        while isinstance(transport, (BudgetTransport, GuardedSyntheticTransport)):
-            transport = (transport.inner if isinstance(transport, BudgetTransport)
-                         else transport.delegate)
+        while isinstance(transport, BudgetTransport):
+            transport = transport.inner
         if (isinstance(runtime.task_contract, FixedPlanSnapshot)
                 or not isinstance(transport, (httpx.ASGITransport, httpx.MockTransport))):
             raise ValueError("FIXED_WRITE_LIFECYCLE_REQUIRED")
     if any(getattr(manifest, key) != value for key, value in identity.items()):
         raise ValueError("REGRESSION_AUTHORITY_CHANGED")
+    return executor, manifest, scenario, identity
+
+
+async def run_regression(directory: Path, runtime: RegressionRuntime) -> RunReport:
+    """A fresh operator-plan execution, never a continuation of the source run."""
+    executor, manifest, scenario, identity = prepare_regression(directory, runtime)
     proof = capture_plan(scenario)
     report = RunReport(scenario_sha256=identity["scenario_sha256"],
         contract_sha256=identity["contract_sha256"], environment=executor.config.environment,

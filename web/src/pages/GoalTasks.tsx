@@ -43,6 +43,18 @@ const states: Record<string, string> = {
   INTERRUPTED: "已中断",
 };
 
+const fixedStatuses: Record<string, string> = {
+  PASSED: "通过", FAILED: "断言失败", BLOCKED: "阻塞", NOT_RUN: "未执行", RUNNING: "执行中",
+  PASS: "通过", ASSERTION_FAILED: "断言失败", INTERRUPTED: "中断", CANCELLED: "取消",
+};
+const assetChanges: Record<string, string> = {
+  CONTRACT: "接口契约", POLICY: "断言策略", TARGET_AUTHORIZATION: "目标或授权配置",
+  PROJECT_IDENTITY: "项目版本或身份配置",
+};
+const fixedCleanup: Record<string, string> = {
+  PROVEN: "清理已证明", UNPROVEN: "清理或写入结果待核实", NO_OWNED_RESOURCE: "本轮没有已登记的受管资源",
+};
+
 export function GoalTasks({
   recordsOnly = false,
   savedOnly = false,
@@ -53,6 +65,7 @@ export function GoalTasks({
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [savedTests, setSavedTests] = useState<SavedTest[]>([]);
+  const [checkedAssets, setCheckedAssets] = useState<string[]>([]);
   const [savedLoading, setSavedLoading] = useState(true);
   const [savedError, setSavedError] = useState("");
   const [timeline, setTimeline] = useState<TaskEvent[]>([]);
@@ -75,6 +88,21 @@ export function GoalTasks({
   const [phase, setPhase] = useState("");
   const submission = useRef<{ key: string; id: string } | null>(null);
   const repeatSubmission = useRef<Record<string, string>>({});
+  const selectedAssets = savedTests.filter((asset) =>
+    asset.batch_available && checkedAssets.includes(asset.run_id));
+  const batchProject = selectedAssets[0]?.project_id;
+  const finishedFixed = selected?.id && selected.summary.mode === "FIXED_REGRESSION" &&
+    taskTerminal(selected.status) ? selected.id : null;
+  useEffect(() => {
+    if (!savedOnly || !finishedFixed) return;
+    let active = true;
+    void taskApi.saved().then(({ tests }) => {
+      if (active) setSavedTests(tests);
+    }).catch(() => {
+      if (active) setSavedError("最新回归历史暂不可读。");
+    });
+    return () => { active = false; };
+  }, [savedOnly, finishedFixed]);
   const refreshSelectedTask = useCallback((task: GoalTask) => {
     setSelected((current) => current?.id === task.id ? task : current);
     setTasks((items) => items.map((previous) => previous.id === task.id ? task : previous));
@@ -277,12 +305,12 @@ export function GoalTasks({
     }
   }
 
-  async function download(runId: string) {
-    if (!selected) return;
+  async function download(runId: string, taskId = selected?.id) {
+    if (!taskId || busy) return;
     setBusy(true);
     setError("");
     try {
-      const data = await taskApi.export(csrf, selected.id, runId);
+      const data = await taskApi.export(csrf, taskId, runId);
       const url = URL.createObjectURL(data);
       const link = document.createElement("a");
       link.href = url;
@@ -348,7 +376,7 @@ export function GoalTasks({
           ? "查看已执行的测试、问题和未覆盖部分。"
           : "选择项目即可开始，也可以交代这次想重点检查的内容。"}
       />
-      {runtime && runtime.model_source !== "CONFIGURED_MODEL" && (
+      {!savedOnly && runtime && runtime.model_source !== "CONFIGURED_MODEL" && (
         <Notice>
           规划来源：
           {runtime.model_source === "SIMULATED"
@@ -397,14 +425,41 @@ export function GoalTasks({
                   尚未保存固定测试。先完成受支持测试，再在结果中下载并保存回归包。
                 </p>
               )}
+              {savedTests.length > 0 && <>
+                <p>同一项目可选择 2 到 10 项，按下方列表顺序执行，共享项目请求预算。</p>
+                <button disabled={busy || !csrf || selectedAssets.length < 2}
+                  onClick={() => {
+                    const key = selectedAssets.map((asset) => asset.run_id).join(",");
+                    repeatSubmission.current[key] ||= crypto.randomUUID().replaceAll("-", "");
+                    void act(async () => {
+                      const task = await taskApi.repeatBatch(csrf, selectedAssets,
+                        repeatSubmission.current[key]);
+                      delete repeatSubmission.current[key];
+                      setCheckedAssets([]);
+                      return task;
+                    });
+                  }}>运行所选固定回归（{selectedAssets.length}）</button>
+              </>}
               {savedTests.map((asset) => (
                 <div className="task-case" key={asset.run_id}>
+                  <label>
+                    <input type="checkbox" checked={checkedAssets.includes(asset.run_id)}
+                      disabled={busy || !asset.batch_available ||
+                        (!!batchProject && batchProject !== asset.project_id) ||
+                        (selectedAssets.length >= 10 && !checkedAssets.includes(asset.run_id))}
+                      onChange={(event) => setCheckedAssets((ids) => event.target.checked
+                        ? [...ids, asset.run_id] : ids.filter((id) => id !== asset.run_id))} />
+                    加入批量回归
+                  </label>
                   <strong>
                     {asset.title || asset.project_name || projects.find((p) => p.id === asset.project_id)?.name ||
                       "已保存测试"}
                   </strong>
                   {asset.title && asset.project_name && asset.title !== asset.project_name &&
                     <p className="caption">{asset.project_name}</p>}
+                  <p className="caption">来源 <code>{asset.run_id.slice(0, 12)}</code>
+                    {asset.source_created_at && ` · ${new Date(asset.source_created_at * 1000)
+                      .toLocaleString("zh-CN")}`}</p>
                   <p>{asset.reason}</p>
                   <button
                     disabled={busy || !csrf || !asset.available}
@@ -426,8 +481,26 @@ export function GoalTasks({
                     再次运行固定测试
                   </button>
                   <details>
-                    <summary>来源记录</summary>
-                    <code>{asset.run_id}</code>
+                    <summary>来源、版本和最近结果</summary>
+                    <p><Link to={taskRunLink(asset.task_id, asset.run_id)}>查看来源报告</Link></p>
+                    <p>项目 {asset.project_id} · {asset.project_identity?.slice(0, 12)}</p>
+                    {asset.version?.schema_version && <p>{asset.version.schema_version} · 计划
+                      <code>{asset.version.scenario_sha256?.slice(0, 12)}</code> · 契约
+                      <code>{asset.version.contract_sha256?.slice(0, 12)}</code> · 策略
+                      <code>{asset.version.policy_sha256?.slice(0, 12)}</code> · 目标与授权
+                      <code>{asset.version.target_config_sha256?.slice(0, 12)}</code></p>}
+                    {asset.differences?.map((change) => <p key={change.field}>
+                      {assetChanges[change.field] || change.field}：
+                      <code>{change.saved.slice(0, 12)}</code> → <code>{change.current.slice(0, 12)}</code>
+                    </p>)}
+                    {!!asset.history?.length && <ul>{asset.history.map((run) => <li key={run.task_id}>
+                      {new Date(run.created_at * 1000).toLocaleString("zh-CN")} · {fixedStatuses[run.status] || run.status}
+                      {run.run_id && <> · <Link to={taskRunLink(run.task_id, run.run_id)}>报告</Link></>}
+                      {run.cleanup_status ? ` · ${fixedCleanup[run.cleanup_status]}` :
+                        run.cleanup && ` · ${run.cleanup}`}
+                    </li>)}</ul>}
+                    <button disabled={busy || !csrf || !!asset.differences?.length}
+                      onClick={() => void download(asset.run_id, asset.task_id)}>下载 pytest 回归包</button>
                   </details>
                 </div>
               ))}
@@ -701,6 +774,19 @@ export function GoalTasks({
                     }}
                   />
                 )}
+                {selected.summary.fixed_counts && selected.summary.fixed_results && <Panel title="固定回归明细">
+                  <p>{selected.summary.fixed_counts.passed} 通过 · {selected.summary.fixed_counts.failed} 失败 ·
+                    {selected.summary.fixed_counts.blocked} 阻塞 · {selected.summary.fixed_counts.not_run} 未执行</p>
+                  <ul>{selected.summary.fixed_results.map((item) => <li key={item.source_run_id}>
+                    {fixedStatuses[item.status] || item.status} · {item.requests === undefined
+                      ? item.status === "NOT_RUN" ? "0 请求" : "请求数待核对"
+                      : `${item.requests} 请求`}
+                    {item.cleanup_status ? ` · ${fixedCleanup[item.cleanup_status]}` :
+                      item.cleanup && ` · ${item.cleanup}`}
+                    {item.reason && <> · <code>{item.reason}</code></>}
+                    {item.run_id && <> · <Link to={taskRunLink(selected.id, item.run_id)}>查看回归报告</Link></>}
+                  </li>)}</ul>
+                </Panel>}
                 {timeline.length > 0 && (
                   <details>
                     <summary>实际执行过程（{timeline.length} 条记录）</summary>
@@ -737,7 +823,7 @@ export function GoalTasks({
                     <p>必要步骤：{selected.summary.required_steps}</p>
                   )}
                   {selected.summary.required_plan?.map((step) => (
-                    <div className="task-case" key={step.key}>
+                    <div className="task-case" key={`${step.source_run_id || ""}:${step.key}`}>
                       <strong>{step.operation_id}</strong>
                       <span>
                         角色 {step.role || "匿名"} · {step.policy_id}

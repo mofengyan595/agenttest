@@ -186,6 +186,17 @@ class TaskStore:
             raise KeyError("SAVED_TEST_NOT_FOUND")
         return dict(row)
 
+    def fixed_history(self, owner):
+        """Read recent owned, completed fixed runs with the same bound as the task console."""
+        with self.connect() as db:
+            rows = db.execute("SELECT id,state,created,summary FROM tasks WHERE owner=? "
+                              "AND state IN ('FINISHED','NEEDS_REVIEW','INTERRUPTED','CANCELLED') "
+                              "ORDER BY created DESC LIMIT 100", (owner,)).fetchall()
+        for row in rows:
+            summary = json.loads(row["summary"])
+            if summary.get("mode") == "FIXED_REGRESSION":
+                yield row["id"], row["state"], row["created"], summary
+
     def save_context(self, task_id, owner, payload):
         """Only caller-validated, secret-free product context; never HTTP bodies or credentials."""
         with self.connect() as db:

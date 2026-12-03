@@ -106,6 +106,7 @@ test("full OpenAPI upload to native report and cross-path approval in the worksp
     await page.goto(`${origin}/tasks?project=${project.id}`);
     await page.getByLabel("测试重点（可选）", { exact: true }).fill("检查工作管理服务的公开版本信息");
     const submitting = waitPost("/api/tasks");
+    const firstSourceStarted = performance.now();
     await button("开始一轮测试").click();
     const task = await ok(await submitting);
     await expect.poll(async () => (await ok(await page.request.get(
@@ -123,6 +124,7 @@ test("full OpenAPI upload to native report and cross-path approval in the worksp
     expect(observed.requests).toMatchObject([{ method: "GET", path: "/api/v2/info", status: 200 }]);
     expect(observed.requests).toHaveLength(1);
     await expect(page.getByRole("heading", { name: "本轮方案执行完成", exact: true })).toBeVisible();
+    const firstSourceMs = Math.round(performance.now() - firstSourceStarted);
     await page.screenshot({ path: info.outputPath("native-report.png"), fullPage: true });
     const evidence = {
       sourceBytes: full.length, sourceOperations: catalogue.operations.length,
@@ -131,6 +133,53 @@ test("full OpenAPI upload to native report and cross-path approval in the worksp
       catalogueMs, previewMs, saveMs, requests: observed.requests, nativeReport: run.run_id,
     };
     await writeFile(info.outputPath("g3-evidence.json"), JSON.stringify(evidence, null, 2));
+
+    if (process.env.AGENTTEST_R1_E2E) {
+      const compact = (record: typeof completed) => ({ task: record.id,
+        calls: record.summary.context_usage.model_calls, requests: record.summary.context_usage.requests });
+      const saveAsset = async () => {
+        const download = page.waitForEvent("download");
+        await button("保存测试").click();
+        await download;
+      };
+      await saveAsset();
+      await page.goto(`${origin}/tasks?project=${project.id}`);
+      await page.getByLabel("测试重点（可选）", { exact: true }).fill("检查工作管理服务的公开版本信息");
+      const nextSubmission = waitPost("/api/tasks");
+      started = performance.now();
+      await button("开始一轮测试").click();
+      const second = await ok(await nextSubmission);
+      await expect(page.getByRole("heading", { name: "本轮方案执行完成", exact: true })).toBeVisible();
+      const secondSourceMs = Math.round(performance.now() - started);
+      const completedSecond = await ok(await page.request.get(`${origin}/api/tasks/${second.id}`));
+      await saveAsset();
+
+      await page.goto(`${origin}/saved`);
+      const assets = page.getByRole("checkbox", { name: "加入批量回归" });
+      await expect(assets).toHaveCount(2);
+      for (const asset of await assets.all()) await asset.check();
+      const posting = waitPost("/api/saved-tests/batch");
+      started = performance.now();
+      await button("运行所选固定回归（2）").click();
+      const batch = await ok(await posting);
+      await expect(page.getByRole("heading", { name: "固定回归检查通过" })).toBeVisible();
+      const batchMs = Math.round(performance.now() - started);
+      const result = await ok(await page.request.get(`${origin}/api/tasks/${batch.id}`));
+      expect(result.summary.fixed_counts).toEqual({ passed: 2, failed: 0, blocked: 0, not_run: 0, running: 0 });
+      expect(result.summary.context_usage).toMatchObject({model_calls: 0, requests: 2});
+      expect(new Set(result.summary.fixed_results.map((entry: {run_id: string}) => entry.run_id)).size).toBe(2);
+      expect((await ok(await page.request.get(`${origin}/api/g3-fixture`))).requests).toHaveLength(4);
+      await page.getByText("来源、版本和最近结果", { exact: true }).first().click();
+      const exported = page.waitForEvent("download");
+      await button("下载 pytest 回归包").first().click();
+      await (await exported).saveAs(info.outputPath("r1-regression.zip"));
+      await writeFile(info.outputPath("r1-evidence.json"), JSON.stringify({
+        first: {...compact(completed), ms: firstSourceMs},
+        second: {...compact(completedSecond), ms: secondSourceMs},
+        fixed: {...compact(result), ms: batchMs, cases: result.summary.fixed_results},
+      }, null, 2));
+      await page.screenshot({ path: info.outputPath("r1-batch.png"), fullPage: true });
+    }
 
     await page.goto(origin);
     await page.getByLabel("项目名称", { exact: true }).fill("G3 存储租约配置");

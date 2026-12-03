@@ -1,0 +1,71 @@
+name: Saved regression CI example
+
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/regression-r1-example.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LANGSMITH_TRACING: 'false'
+      LANGCHAIN_TRACING_V2: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the reviewed keyless browser profile
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents]'
+          .venv/bin/python -m pip check
+      - name: Build and install local browser runtime
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Save, batch and export on a disposable loopback fixture
+        working-directory: web
+        run: npm run test:e2e -- e2e/g3-intake.spec.ts --output ../runs/r1-browser-evidence
+        env:
+          AGENTTEST_G3_E2E: '1'
+          AGENTTEST_R1_E2E: '1'
+          AGENTTEST_G3_OUTPUT: runs/r1-browser-workspace
+          AGENTTEST_G3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          CONSOLE_BASE_URL: http://127.0.0.1:18065
+          PLAYWRIGHT_CHANNEL: chromium
+      - name: Run the exported pytest against normal, faulty and drifted authority
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(runs/r1-browser-evidence/*/r1-regression.zip)
+          test "${#archives[@]}" -eq 1
+          .venv/bin/python scripts/r1_regression_ci.py --bundle "${archives[0]}" \
+            --data runs/r1-browser-workspace --output runs/r1-ci-results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: isolated-regression-evidence
+          path: |
+            runs/r1-browser-evidence/**/r1-evidence.json
+            runs/r1-browser-evidence/**/r1-batch.png
+            runs/r1-ci-results/summary.json
+            runs/r1-ci-results/*/junit.xml
+            runs/r1-ci-results/*/pytest.log
+            runs/r1-ci-results/*/requests.json
+            runs/r1-ci-results/*/reports/**/report.json

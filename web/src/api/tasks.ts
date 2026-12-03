@@ -75,6 +75,7 @@ export interface GoalTask {
       operation_id: string;
       role: string | null;
       policy_id: string;
+      source_run_id?: string;
     }[];
     reason?: string;
     question?: string;
@@ -86,6 +87,8 @@ export interface GoalTask {
     exports?: Record<string, { available: boolean; reason: string }>;
     mode?: string;
     fixed_regression_passed?: boolean;
+    fixed_counts?: Record<"passed" | "failed" | "blocked" | "not_run" | "running", number>;
+    fixed_results?: FixedResult[];
     resource_lifecycle?: ResourceLifecycle[];
     created_resources?: CreationReceipt[];
     cleanup?: string;
@@ -346,6 +349,18 @@ export async function call<T>(
     if (response.status === 409 && code === "OPENAPI_SUBSET_PREVIEW_CHANGED") {
       throw new Error("接口范围预览已变化，请重新预览并确认。");
     }
+    if (response.status === 409 && code) {
+      const fixedErrors: Record<string, string> = {
+        FIXED_BATCH_SELECT_UNIQUE_ASSETS: "请选择 2 到 10 项不同资产。",
+        FIXED_BATCH_SINGLE_PROJECT_REQUIRED: "请为同一个项目分别创建批量回归。",
+        FIXED_BATCH_REQUEST_BUDGET_EXCEEDED: "所选计划超过该项目的请求预算，请减少资产数量。",
+        REGRESSION_PROJECT_VERSION_CHANGED: "当前项目与保存版本存在差异，请重新测试并保存。",
+        REGRESSION_REVALIDATION_REQUIRED: "无法验证回归资产，请核对资产和来源记录。",
+        FIXED_WRITE_LIFECYCLE_REQUIRED: "所选资产缺少可重复验证的写入与清理计划。",
+        FIXED_HITL_APPROVAL_REQUIRED: "当前规则要求执行审批，请通过正常任务重新验证。",
+      };
+      if (fixedErrors[code]) throw new Error(fixedErrors[code]);
+    }
     if (response.status === 422) {
       const messages: Record<string, string> = {
         SELECT_UNIQUE_OPERATIONS: "请选择不同的测试接口；接口较多时会分组安排。",
@@ -439,6 +454,11 @@ export const taskApi = {
       run_id: saved.run_id,
       submission_id: submission,
     }),
+  repeatBatch: (csrf: string, assets: SavedTest[], submission: string) =>
+    call<GoalTask>("/api/saved-tests/batch", csrf, {
+      assets: assets.map(({ task_id, run_id }) => ({ task_id, run_id })),
+      submission_id: submission,
+    }),
   submit: (
     csrf: string,
     project: string,
@@ -479,7 +499,25 @@ export interface SavedTest {
   task_id: string;
   project_id: string;
   available: boolean;
+  batch_available?: boolean;
   reason: string;
+  project_identity?: string;
+  source_created_at?: number;
+  version?: Record<string, string>;
+  differences?: { field: string; saved: string; current: string }[];
+  history?: (FixedResult & { task_id: string; created_at: number })[];
+}
+
+export interface FixedResult {
+  source_task_id?: string;
+  source_run_id: string;
+  status: string;
+  run_id?: string;
+  outcome?: string;
+  requests?: number;
+  reason?: string;
+  cleanup?: string;
+  cleanup_status?: string;
 }
 
 export interface ProjectChoice {

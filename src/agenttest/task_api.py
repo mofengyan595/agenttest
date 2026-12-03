@@ -50,8 +50,16 @@ class ContractSelectionRequest(StrictModel):
     selection: list[str] | None = Field(default=None, min_length=1, max_length=MAX_SELECTED)
 
 
-class FixedRunRequest(ExportRequest):
+class SavedTestReference(ExportRequest):
     task_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class FixedRunRequest(SavedTestReference):
+    submission_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class FixedBatchRequest(StrictModel):
+    assets: list[SavedTestReference] = Field(min_length=2, max_length=10)
     submission_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
@@ -256,6 +264,20 @@ def install_task_api(app, service):
         except KeyError:
             raise HTTPException(404, "Saved test not found") from None
 
+    @app.post("/api/saved-tests/batch", status_code=202)
+    async def fixed_batch(request: Request):
+        who = owner(request, True)
+        payload = await body(request, FixedBatchRequest)
+        try:
+            return await enabled().saved.submit_batch(who,
+                [(a.task_id, a.run_id) for a in payload.assets], payload.submission_id)
+        except TaskConflict as exc:
+            raise HTTPException(409, detail={"code": str(exc)}) from None
+        except KeyError:
+            raise HTTPException(404, detail={"code": "SAVED_TEST_NOT_FOUND"}) from None
+        except (ValueError, OSError):
+            raise HTTPException(409, detail={"code": "REGRESSION_REVALIDATION_REQUIRED"}) from None
+
     @app.post("/api/tasks", status_code=202)
     async def submit(request: Request):
         who = owner(request, True)
@@ -339,6 +361,7 @@ def install_task_api(app, service):
         row = lookup(task_id, who)
         summary = row["summary"]
         runs = {summary.get("run_id"), *[c.get("run_id") for c in summary.get("cases", [])]}
+        runs.update(item.get("run_id") for item in summary.get("fixed_results", []))
         runs.update((review.get("verification") or {}).get("run_id")
                     for review in enabled().reviews.list(task_id, who))
         if run_id not in runs:
@@ -381,16 +404,19 @@ def install_task_api(app, service):
 
     @app.post("/api/tasks/{task_id}/regression")
     async def regression(task_id: str, request: Request):
+        from agenttest.regression import read_regression_bundle
+
         who = owner(request, True)
         lookup(task_id, who)
         payload = await body(request, ExportRequest)
         try:
             directory = enabled().export_regression(task_id, who, payload.run_id)
+            _, _, files = read_regression_bundle(directory)
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
-                for path in directory.iterdir():
-                    archive.writestr(path.name, path.read_bytes())
-        except (TaskConflict, ValueError, OSError):
+                for name, contents in files.items():
+                    archive.writestr(name, contents)
+        except (TaskConflict, ValueError, OSError, KeyError):
             raise HTTPException(409, "Regression export requires an unchanged completed run"
                                 ) from None
         return Response(data.getvalue(), media_type="application/zip",

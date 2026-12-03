@@ -1,4 +1,4 @@
-"""Disposable workspace using the pinned native target and scripted product planning."""
+"""Disposable workspace with native or CI fixture targets and scripted product planning."""
 
 import argparse
 import json
@@ -116,7 +116,9 @@ def main():
 
             @app.get("/")
             @app.get("/tasks")
-            def console():
+            @app.get("/saved")
+            @app.get("/runs/{run_id}")
+            def console(run_id: str | None = None):
                 return FileResponse(web / "index.html", headers={"Cache-Control": "no-store"})
 
             server.run()

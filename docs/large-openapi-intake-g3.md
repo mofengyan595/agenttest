@@ -43,6 +43,10 @@ Python 定向 **62 passed**，Web 定向单测 **18 passed**，浏览器闭环 *
 
 首个提交的 Linux Agent CI 发现原直接接入超限请求从 HTTP 413 变成 422。兼容修复保留原直接接入上限，只允许带范围确认的请求使用有界的大 JSON 封装，保存仍重验原文及子契约摘要。[首次失败](https://github.com/mofengyan595/agenttest/actions/runs/47064996939/job/144109603492)
 
+修复提交 `1aa3d2e` 的 Python 矩阵随后在 Ruff 行宽检查失败，独立提交 `c00b23b` 调整换行并重新推送。原直接接入 413 和合法大封装的定向检查共 11 项通过。[Ruff 记录](https://github.com/mofengyan595/agenttest/actions/runs/47067953121)
+
+`origin/master` 的最终交付 `c00b23bc1e1ce4f165d82bbbef452a64eeb12fdc` 远端 CI **7/7** 通过。大型契约专项在 Linux Web CI 通过，Windows Web 保留标准浏览器套件。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47068577286) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47068577233)
+
 ## 边界与下一步
 
 支持文档内 JSON Pointer，外部引用、递归执行、动态服务前缀、部分不同方言和约束形态会明确阻断。目录的操作数量表示原文可见范围，试验仍逐项报告导入、就绪、实际请求和完成。真实模型调用、外部生产业务、历史 UNKNOWN 处置及独立人工审核均未发生。正式留出先完成独立登记审核，再按 Eval v2 的冻结和预算门禁适配产品入口。[留出评测准备](g3-product-holdout-preparation.md)
