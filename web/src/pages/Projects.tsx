@@ -8,9 +8,11 @@ import {
   type IntakeProject,
   type IntakeProfile,
   type GenericSetup,
+  type ContractSubset,
 } from "../api/tasks";
 import { Badge, Notice, PageTitle, Panel } from "../components/ui";
 import { GenericProject } from "../components/GenericProject";
+import { OpenApiSelection } from "../components/OpenApiSelection";
 import { ProjectInventory } from "../components/ProjectInventory";
 
 export function ProfileSummary({ profile }: { profile: IntakeProfile }) {
@@ -96,10 +98,20 @@ export function Projects() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [scopeMode, setScopeMode] = useState(false);
+  const [subset, setSubset] = useState<ContractSubset | null>(null);
   const fileRevision = useRef(0);
   const loadRevision = useRef(0);
   const profile = catalog?.profiles.find((p) => p.id === profileId);
   const empty = !!catalog && !catalog.projects.length && !catalog.registered_projects?.length;
+  const selecting = profileId === "__generic__" && scopeMode && !!document.trim();
+  const needsScope = selecting && !subset;
+
+  function clearScope() {
+    setSubset(null);
+    setGeneric(null);
+    setConfirmed(false);
+  }
 
   async function load() {
     const revision = ++loadRevision.current;
@@ -137,8 +149,8 @@ export function Projects() {
     setError("");
     setSaved("");
     setDocument("");
-    setConfirmed(false);
-    setGeneric(null);
+    clearScope();
+    setScopeMode(file.size > 128_000);
     setFilename("");
     if (file.size > 1_000_000) {
       setError("文件超过 1 MB，请缩小接口文档后重新选择。");
@@ -160,7 +172,7 @@ export function Projects() {
   }
 
   async function save() {
-    if (busy || uploading) return;
+    if (busy || uploading || needsScope) return;
     setBusy(true);
     setError("");
     setSaved("");
@@ -176,12 +188,18 @@ export function Projects() {
           confirmed,
           version: editing?.version || 0,
           generic: profileId === "__generic__" ? generic : null,
+          ...(selecting && subset ? { contract_subset: {
+            selection: subset.selection, source_sha256: subset.source_sha256,
+            subset_sha256: subset.subset_sha256,
+          } } : {}),
         },
         editing?.id,
       );
       setEditing(result);
       setDocument("");
       setFilename("");
+      setScopeMode(false);
+      setSubset(null);
       setCatalog(await intakeApi.read());
       setSaved(
         result.ready
@@ -222,7 +240,8 @@ export function Projects() {
       {catalog && (
         <>
           {catalog.model_source === "SIMULATED" ? <Notice>
-            模拟模型 / 内存模拟目标，仅验证工程流程。
+            模拟模型 / {catalog.execution_target === "SYNTHETIC_MEMORY"
+              ? "内存模拟目标" : "授权测试环境"}，仅验证工程流程。
           </Notice> : catalog.generic_intake && (catalog.model_source === "CONFIGURED_MODEL"
             ? <p className="caption" role="status">已读取真实模型配置；开始测试时调用，导入文档不调用。</p>
             : <Notice>真实模型尚未配置。请在本机 .env 或启动环境中设置模型配置；
@@ -297,6 +316,8 @@ export function Projects() {
                       setBusinessNotes(p.business_notes || "");
                       setDocument("");
                       setFilename("");
+                      setScopeMode(false);
+                      setSubset(null);
                       setProfileId(
                         p.generic ? "__generic__" : p.profile_id || "",
                       );
@@ -311,6 +332,8 @@ export function Projects() {
                 <details>
                   <summary>登记详情</summary>
                   <p>项目编号：{p.id}</p>
+                  {p.contract_subset && <p>从 {p.contract_subset.source_operations} 个操作中导入
+                    {" "}{p.contract_subset.selection.length} 个，保留 {p.contract_subset.dependency_count} 项本地引用。</p>}
                   <p>
                     已记录确认：
                     {p.confirmation
@@ -380,9 +403,10 @@ export function Projects() {
                     fileRevision.current++;
                     setUploading(false);
                     setFilename("");
-                    setDocument(e.target.value);
-                    setConfirmed(false);
-                    setGeneric(null);
+                    const text = e.target.value;
+                    setDocument(text);
+                    setScopeMode(text.length > 128_000);
+                    clearScope();
                   }}
                 />
               </details>
@@ -413,8 +437,23 @@ export function Projects() {
               </details>
               {profileId === "__generic__" ? (
                 <>
-                  <GenericProject
-                    document={document}
+                  {!!document.trim() && <label className="task-option">
+                    <input type="checkbox" checked={scopeMode} disabled={busy || uploading}
+                      onChange={(event) => {
+                        setScopeMode(event.target.checked);
+                        clearScope();
+                      }} />
+                    从完整文档选择接口
+                  </label>}
+                  {selecting && <OpenApiSelection key={fileRevision.current}
+                    document={document} csrf={csrf} disabled={busy || uploading}
+                    onConfirm={(selected) => {
+                      clearScope();
+                      setSubset(selected);
+                    }}
+                    onInvalidate={clearScope} />}
+                  {!needsScope && <GenericProject
+                    document={selecting ? subset?.document || "" : document}
                     projectId={editing?.id}
                     csrf={csrf}
                     value={generic}
@@ -423,7 +462,7 @@ export function Projects() {
                       setGeneric(value);
                       setConfirmed(false);
                     }}
-                  />
+                  />}
                   {generic && (
                     <label className="task-option">
                       <input
@@ -461,6 +500,7 @@ export function Projects() {
                   disabled={
                     busy ||
                     uploading ||
+                    needsScope ||
                     !name.trim() ||
                     (!editing && !document.trim())
                   }
@@ -482,6 +522,8 @@ export function Projects() {
                       setBusinessNotes("");
                       setDocument("");
                       setFilename("");
+                      setScopeMode(false);
+                      setSubset(null);
                       setProfileId("");
                       setConfirmed(false);
                       setGeneric(null);

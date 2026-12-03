@@ -15,6 +15,7 @@ from pydantic import Field
 
 from agenttest.generic_intake import GenericSetup
 from agenttest.human_review import ReviewDecision
+from agenttest.openapi_subset import MAX_SELECTED, openapi_catalogue, preview_openapi_subset
 from agenttest.plan_json import bounded_json
 from agenttest.report import fingerprint
 from agenttest.safety import StrictModel
@@ -44,6 +45,11 @@ class ContractIntakeRequest(StrictModel):
     generic: GenericSetup | None = None
 
 
+class ContractSelectionRequest(StrictModel):
+    document: str = Field(min_length=1, max_length=1_000_000)
+    selection: list[str] | None = Field(default=None, min_length=1, max_length=MAX_SELECTED)
+
+
 class FixedRunRequest(ExportRequest):
     task_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     submission_id: str = Field(pattern=r"^[0-9a-f]{32}$")
@@ -70,6 +76,8 @@ async def body(request, model, limit=12_000):
 
 
 def install_task_api(app, service):
+    from agenttest.main import run_contract_import
+
     sessions = {}
 
     def enabled():
@@ -153,6 +161,25 @@ def install_task_api(app, service):
         except (ValueError, OSError, KeyError):
             raise HTTPException(422, "Invalid or unsupported OpenAPI document") from None
 
+    @app.post("/api/project-intake/contract-scope")
+    async def contract_scope(request: Request):
+        owner(request, True)
+        svc = enabled()
+        if not svc.generic_intake:
+            raise HTTPException(409, "Generic intake requires the configured workspace")
+        payload = await body(request, ContractSelectionRequest, 2_100_000)
+        if svc.private_input_guard(payload.document):
+            raise HTTPException(422, dict(code="PROJECT_CREDENTIAL_LITERAL"))
+        try:
+            if payload.selection is None:
+                return await run_contract_import(openapi_catalogue, payload.document)
+            return await run_contract_import(preview_openapi_subset, payload.document,
+                                             payload.selection)
+        except ValueError as exc:
+            code = getattr(getattr(exc, "diagnostic", None), "code",
+                           "OPENAPI_SUBSET_DOCUMENT_INVALID")
+            raise HTTPException(422, dict(code=code)) from None
+
     @app.post("/api/project-intake", status_code=201)
     async def save_project(request: Request):
         return await save_intake(request)
@@ -165,10 +192,12 @@ def install_task_api(app, service):
         from agenttest.project_intake import IntakeInput
 
         who = owner(request, True)
-        payload = await body(request, IntakeInput, 1_100_000)
+        payload = await body(request, IntakeInput, 2_200_000)
         try:
-            return enabled().intake.save(payload, who, project_id)
+            return await run_contract_import(enabled().intake.save, payload, who, project_id)
         except TaskConflict as exc:
+            if str(exc) == "OPENAPI_SUBSET_PREVIEW_CHANGED":
+                raise HTTPException(409, dict(code=str(exc))) from None
             if str(exc) == "PROJECT_LIMIT_REACHED":
                 raise HTTPException(409, "当前工作空间已接入100个项目，请联系操作员建立新的独立"
                                     "工作空间；现有记录会保留。") from None
@@ -188,7 +217,8 @@ def install_task_api(app, service):
                 "RESOURCE_ROLE_RELATION_REQUIRED", "REQUIRED_ARGUMENT_MISSING",
                 "ARGUMENT_NOT_IN_CONTRACT", "PROJECT_CREDENTIAL_LITERAL", "OPENAPI_VALUE_TYPE",
                 "OPENAPI_VALUE_ENUM", "OPENAPI_VALUE_LENGTH", "OPENAPI_VALUE_BOUND"}
-            if code in public_codes:
+            if code in public_codes or code in {"OPENAPI_SUBSET_NOT_IMPORTABLE",
+                                               "OPENAPI_SUBSET_CONFIRMATION_REQUIRES_SOURCE"}:
                 raise HTTPException(422, dict(code=code)) from None
             raise HTTPException(422,
                 "无法保存：请检查项目名称、有效的 OpenAPI 文档及凭据配置。") from None

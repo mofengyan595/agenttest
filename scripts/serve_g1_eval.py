@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from g1_vikunja_fixture import (
     API,
     ARCHIVE_SHA256,
+    BINARY_SHA256,
     PROJECT_TITLE,
     TASK_TITLE,
     VERSION,
@@ -693,10 +694,7 @@ def main(*, intake_transform=None, run_profile=None):
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
     binary, data = args.binary.resolve(strict=True), args.data.absolute()
-    if (
-        sha256(binary.read_bytes())
-        != "37be525710b74c2b03f116828334f060c24a50b03a11a3455aa784f07ee7463f"
-    ):
+    if sha256(binary.read_bytes()) != BINARY_SHA256:
         raise ValueError("Vikunja executable SHA-256 mismatch")
     data.mkdir(parents=True, exist_ok=False)
     os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"

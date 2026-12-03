@@ -22,6 +22,30 @@ _IMPORT_WORKERS = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_IMPORTS,
 _IMPORT_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_IMPORTS)
 
 
+def _reserve_import():
+    if not _IMPORT_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, "Too many contract imports", headers={"Retry-After": "1"})
+
+
+def _submit_import(operation, *args, **kwargs):
+    pending = _IMPORT_WORKERS.submit(operation, *args, **kwargs)
+    # Only actual completion releases a slot, even when the client disconnects.
+    pending.add_done_callback(lambda _: _IMPORT_SLOTS.release())
+    return pending
+
+
+async def run_contract_import(operation, *args, **kwargs):
+    """Use the same capacity for scoped preview and confirmed imports as for spec validation."""
+    _reserve_import()
+    pending = None
+    try:
+        pending = _submit_import(operation, *args, **kwargs)
+        return await asyncio.wrap_future(pending)
+    finally:
+        if pending is None:
+            _IMPORT_SLOTS.release()
+
+
 def create_app(runs_dir: Path = Path("runs"), *,
                public_policies: PolicyRegistry | None = None,
                allowed_origins: frozenset[str] = DEFAULT_ORIGINS, task_service=None) -> FastAPI:
@@ -49,8 +73,7 @@ def create_app(runs_dir: Path = Path("runs"), *,
         content_type = request.headers.get("content-type", "").split(";")[0]
         if content_type not in {"application/json", "application/yaml", "text/yaml", "text/plain"}:
             raise HTTPException(415, "Use JSON or YAML")
-        if not _IMPORT_SLOTS.acquire(blocking=False):
-            raise HTTPException(429, "Too many contract imports", headers={"Retry-After": "1"})
+        _reserve_import()
         pending = None
         try:
             raw = bytearray()
@@ -58,10 +81,7 @@ def create_app(runs_dir: Path = Path("runs"), *,
                 if len(raw) + len(chunk) > MAX_DOCUMENT_BYTES:
                     raise HTTPException(413, "Contract exceeds size limit")
                 raw.extend(chunk)
-            pending = _IMPORT_WORKERS.submit(load_openapi, bytes(raw), unwrap=True)
-            # A running parser cannot be cancelled. Its actual completion owns the slot,
-            # even if the awaiting request is cancelled or its event loop closes.
-            pending.add_done_callback(lambda completed: _IMPORT_SLOTS.release())
+            pending = _submit_import(load_openapi, bytes(raw), unwrap=True)
             return await asyncio.wrap_future(pending)
         except (ValueError, TypeError, RecursionError):
             # Never echo the untrusted document (which may contain credentials).

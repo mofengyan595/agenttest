@@ -82,6 +82,14 @@ jobs:
           PLAYWRIGHT_CHANNEL: chromium
           LANGSMITH_TRACING: 'false'
           LANGCHAIN_TRACING_V2: 'false'
+      - name: Keyless large contract intake browser acceptance
+        if: runner.os == 'Linux'
+        run: npm run test:e2e -- e2e/g3-intake.spec.ts --output test-results/g3
+        env:
+          AGENTTEST_G3_E2E: '1'
+          AGENTTEST_G3_PYTHON: ${{ github.workspace }}/.venv-review/bin/python
+          CONSOLE_BASE_URL: http://127.0.0.1:18065
+          PLAYWRIGHT_CHANNEL: chromium
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

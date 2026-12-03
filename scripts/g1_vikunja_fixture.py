@@ -16,6 +16,7 @@ import httpx
 
 VERSION = "v2.8.0"
 ARCHIVE_SHA256 = "a65637c960b5c88fc3be3fa26a1a96626285e32a0d6abdefb869c8e3c26096db"
+BINARY_SHA256 = "37be525710b74c2b03f116828334f060c24a50b03a11a3455aa784f07ee7463f"
 API = "/api/v2"
 PROJECT_TITLE = "G1 release board"
 TASK_TITLE = "G1 lifecycle check"

@@ -18,6 +18,7 @@ from agenttest.contracts import load_openapi
 from agenttest.credentials import CredentialVault
 from agenttest.generic_intake import GenericSetup, build_generic_project
 from agenttest.onboarding import _public_metadata
+from agenttest.openapi_subset import MAX_SELECTED, preview_openapi_subset
 from agenttest.project import _read
 from agenttest.project_goals import RegisteredProject, load_goal_project
 from agenttest.report import fingerprint
@@ -44,6 +45,12 @@ def clarification_question(project, text):
             f"尚未批准的规则需先由操作员配置。此项目已支持：{supported}。未因此发送业务请求。")
 
 
+class ContractSubsetConfirmation(StrictModel):
+    selection: list[str] = Field(min_length=1, max_length=MAX_SELECTED)
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    subset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class IntakeInput(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     document: str = Field(default="", max_length=1_000_000)
@@ -53,6 +60,7 @@ class IntakeInput(StrictModel):
     confirmed: bool = False
     version: int = Field(default=0, ge=0)
     generic: GenericSetup | None = None
+    contract_subset: ContractSubsetConfirmation | None = None
 
 
 class ProjectIntake:
@@ -238,6 +246,8 @@ class ProjectIntake:
             business_notes=record.get("business_notes", ""),
             state=state, ready=not missing,
             missing=missing, profile=profile, profile_id=record.get("profile_id"),
+            **({"contract_subset": record["contract_subset"]}
+               if "contract_subset" in record else {}),
             confirmation=record.get("confirmation"),
             identity=fingerprint(dict(record=record,
                 profile=profile["identity"] if profile else None)))
@@ -271,6 +281,21 @@ class ProjectIntake:
         if not previous and payload.version:
             raise TaskConflict("PROJECT_VERSION_CHANGED")
         document = payload.document or (previous["document"] if previous else "")
+        subset = (previous or {}).get("contract_subset") if not payload.document else None
+        if payload.contract_subset is not None:
+            if not payload.document or payload.profile_id or not self.service.generic_intake:
+                raise ValueError("OPENAPI_SUBSET_CONFIRMATION_REQUIRES_SOURCE")
+            request = payload.contract_subset
+            preview = preview_openapi_subset(document, request.selection)
+            if not preview["importable"]:
+                raise ValueError("OPENAPI_SUBSET_NOT_IMPORTABLE")
+            if (request.source_sha256 != preview["source_sha256"]
+                    or request.subset_sha256 != preview["subset_sha256"]):
+                raise TaskConflict("OPENAPI_SUBSET_PREVIEW_CHANGED")
+            document = preview["document"]
+            subset = {key: preview[key] for key in (
+                "source_sha256", "subset_sha256", "source_operations", "selection")}
+            subset["dependency_count"] = len(preview["dependencies"])
         notes = (payload.business_notes if payload.business_notes is not None
                  else (previous or {}).get("business_notes", "")).strip()
         if self.service.private_input_guard([payload.name, document, notes]):
@@ -338,6 +363,8 @@ class ProjectIntake:
             confirmed_identity=confirmed_identity, confirmation=confirmation)
         if notes:
             record["business_notes"] = notes
+        if subset is not None:
+            record["contract_subset"] = subset
         if generic is not None:
             record["generic"] = generic.model_dump()
             if payload.confirmed:
@@ -517,6 +544,8 @@ class ProjectIntake:
             state="READY" if not missing else "NEEDS_INPUT", ready=not missing,
             missing=missing, profile=profile, profile_id=None, generic=record["generic"],
             inventory=complete_inventory,
+            **({"contract_subset": record["contract_subset"]}
+               if "contract_subset" in record else {}),
             testing_mode="MODEL_DESIGNED" if setup.assisted else "REGISTERED_GOALS",
             confirmation=record.get("confirmation"),
             identity=fingerprint(dict(record=record,

@@ -1,0 +1,80 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Storage lease lab", "version": "1"},
+  "servers": [{"url": "https://documentation.example.invalid/gateway"}],
+  "paths": {
+    "/health": {
+      "get": {"operationId": "checkHealth", "security": [], "responses": {"200": {"description": "Available"}}}
+    },
+    "/accounts/{account}/leases": {
+      "parameters": [{"$ref": "#/components/parameters/Account"}],
+      "post": {
+        "operationId": "grantLease",
+        "requestBody": {"$ref": "#/components/requestBodies/Lease"},
+        "responses": {"201": {"$ref": "#/components/responses/LeaseCreated"}},
+        "security": [{"leaseBearer": []}]
+      }
+    },
+    "/leases/{lease}": {
+      "parameters": [{"$ref": "#/components/parameters/Lease"}],
+      "delete": {
+        "operationId": "releaseLease",
+        "responses": {"204": {"description": "Removed"}},
+        "security": [{"leaseBearer": []}]
+      }
+    },
+    "/lease-views/{lease}": {"$ref": "#/components/pathItems/View"}
+  },
+  "components": {
+    "pathItems": {
+      "View": {
+        "parameters": [{"$ref": "#/components/parameters/Lease"}],
+        "get": {
+          "operationId": "inspectLease",
+          "servers": [{"url": "/queries/v2"}],
+          "responses": {
+            "200": {"$ref": "#/components/responses/LeaseCreated"},
+            "410": {"description": "The resource is no longer visible"}
+          },
+          "security": [{"leaseBearer": []}]
+        }
+      }
+    },
+    "parameters": {
+      "Account": {"name": "account", "in": "path", "required": true,
+                  "schema": {"type": "string", "minLength": 2, "maxLength": 18}},
+      "Lease": {"name": "lease", "in": "path", "required": true,
+                "schema": {"type": "string", "maxLength": 48}}
+    },
+    "securitySchemes": {
+      "leaseBearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+      "unused": {"type": "http", "scheme": "basic"}
+    },
+    "requestBodies": {
+      "Lease": {
+        "required": true,
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LeaseRequest"}}}
+      }
+    },
+    "responses": {
+      "LeaseCreated": {
+        "description": "Lease receipt",
+        "content": {
+          "application/json": {"schema": {"$ref": "#/components/schemas/LeaseResult"}},
+          "application/problem+json": {"schema": {"$ref": "#/components/schemas/LeaseResult"}}
+        }
+      }
+    },
+    "schemas": {
+      "LeaseRequest": {
+        "type": "object", "required": ["hours"], "additionalProperties": false,
+        "properties": {"hours": {"type": "integer", "minimum": 1, "maximum": 12}}
+      },
+      "LeaseResult": {
+        "type": "object", "required": ["key"],
+        "properties": {"key": {"type": "string", "minLength": 1}}
+      },
+      "Unused": {"type": "string"}
+    }
+  }
+}

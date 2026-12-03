@@ -343,6 +343,9 @@ export async function call<T>(
     const detail = payload?.detail;
     const diagnostic = typeof detail === "string" ? detail : detail?.code;
     const code = typeof diagnostic === "string" ? diagnostic : undefined;
+    if (response.status === 409 && code === "OPENAPI_SUBSET_PREVIEW_CHANGED") {
+      throw new Error("接口范围预览已变化，请重新预览并确认。");
+    }
     if (response.status === 422) {
       const messages: Record<string, string> = {
         SELECT_UNIQUE_OPERATIONS: "请选择不同的测试接口；接口较多时会分组安排。",
@@ -370,6 +373,9 @@ export async function call<T>(
         OPENAPI_VALUE_ENUM: "输入不在文档允许的枚举值内。",
         OPENAPI_VALUE_LENGTH: "输入长度不符合文档限制。",
         OPENAPI_VALUE_BOUND: "输入数值超出了文档限制。",
+        OPENAPI_LOCAL_REFERENCE_REQUIRED: "文档包含远程或非本地 JSON Pointer 引用。",
+        OPENAPI_SUBSET_NOT_IMPORTABLE: "选中范围无法接入，请检查预览中的阻塞项。",
+        OPENAPI_SUBSET_REQUIRES_ORIGINAL_DOCUMENT: "请选择原始完整文档重新预览。",
       };
       if ((code === "CSV_HEADER_EVIDENCE_REQUIRED" || code === "CSV_ASSERTION_COLUMN_UNKNOWN") &&
           Array.isArray(payload.detail.fields) && payload.detail.fields.length === 2) {
@@ -540,6 +546,7 @@ export interface IntakeProject extends ProjectChoice {
   missing: string[];
   profile_id: string | null;
   generic?: GenericSetup;
+  contract_subset?: ContractSubsetConfirmation & { source_operations: number; dependency_count: number };
   confirmation: {
     source: string;
     configuration_version: string;
@@ -564,6 +571,36 @@ export interface IntakePayload {
   confirmed: boolean;
   version: number;
   generic?: GenericSetup | null;
+  contract_subset?: ContractSubsetConfirmation;
+}
+export interface ContractSubsetConfirmation {
+  selection: string[];
+  source_sha256: string;
+  subset_sha256: string;
+}
+export interface ContractCatalogueRow {
+  key: string;
+  method: string;
+  path: string;
+  effective_path: string | null;
+  operation_id: string | null;
+  summary: string | null;
+  source: string;
+  issue: string | null;
+}
+export interface ContractIssue { source: string; code: string }
+export interface ContractCatalogue {
+  operations: ContractCatalogueRow[];
+  issues: ContractIssue[];
+  source_sha256: string;
+}
+export interface ContractSubset extends ContractSubsetConfirmation {
+  operations: ContractCatalogueRow[];
+  source_operations: number;
+  dependencies: string[];
+  unresolved: ContractIssue[];
+  importable: boolean;
+  document: string | null;
 }
 export interface GenericArgument {
   required?: boolean;
@@ -582,6 +619,7 @@ export interface GenericArgument {
 }
 export interface GenericOperation {
   after_operations?: string[];
+  scope_aliases?: string[];
   check_source?: string | null;
   public_evidence?: string[];
   creation?: {id_selector: string; fresh_resource_basis: string} | null;
@@ -602,6 +640,7 @@ export interface GenericOperation {
     expected: unknown;
   }[];
   access_checks?: { role: string | null; statuses: number[]; rule: string }[];
+  expectations?: { statuses: number[]; rule: string; arguments?: GenericArgument[] }[];
 }
 export interface GenericRole {
   alias: string;
@@ -615,7 +654,9 @@ export interface GenericRole {
 }
 export interface GenericSetup {
   resource_lifecycles?: {create_operation: string; delete_operation: string;
-    id_selector: string; path_parameter: string; fresh_resource_basis: string}[];
+    id_selector: string; path_parameter: string; fresh_resource_basis: string;
+    read_operation?: string | null;
+    deletion_semantics?: "visibility" | "soft_delete" | "physical_delete"}[];
   base_url: string;
   isolated_confirmed: boolean;
   allow_mutations: boolean;
@@ -639,8 +680,13 @@ export interface ContractOperation extends GenericOperation {
   authentication_required: boolean;
   basis?: string;
   response_fields?: { selector: string; label: string; value_type: string }[];
+  documented_absence_statuses?: number[];
 }
 export const intakeApi = {
+  contractCatalogue: (csrf: string, document: string) =>
+    call<ContractCatalogue>("/api/project-intake/contract-scope", csrf, { document }),
+  contractSubset: (csrf: string, document: string, selection: string[]) =>
+    call<ContractSubset>("/api/project-intake/contract-scope", csrf, { document, selection }),
   answerPermission: (
     csrf: string,
     task: string,

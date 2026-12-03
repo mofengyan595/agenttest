@@ -12,6 +12,8 @@ import { Notice } from "./ui";
 import { InputValue } from "./InputValue";
 import { ProjectInventory } from "./ProjectInventory";
 
+const absenceRule = "删除后按本次创建的资源标识回读，资源不可见。";
+
 function scalar(text: string): unknown {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -318,22 +320,73 @@ export function GenericProject({
             const configured = value.operations.find((v) => v.operation_id === o.operation_id);
             const argument = configured?.arguments.find((a) => a.location === "path_parameters"
               && a.source_operation && operations.some((source) => source.method === "POST"
-                && source.operation_id === a.source_operation
-                && o.path === source.path.replace(/\/$/, "") + "/{" + a.name + "}"));
-            if (!argument?.source_operation || !argument.selector) return null;
+                && source.operation_id === a.source_operation));
+            if (!configured || !argument?.source_operation || !argument.selector) return null;
             const create = argument.source_operation;
-            return <label className="task-option" key={o.operation_id}>
+            const source = operations.find((operation) => operation.operation_id === create);
+            const legacy = source && !source.path.includes("{")
+              && o.path === source.path.replace(/\/$/, "") + "/{" + argument.name + "}";
+            const authority = (value.resource_lifecycles || []).find((r) =>
+              r.create_operation === create && r.delete_operation === o.operation_id);
+            const producer = value.operations.find((v) => v.operation_id === create);
+            const reads = configured.enabled && producer?.enabled &&
+              producer.role === configured.role && value.approve_negative_tests
+              ? value.operations.filter((candidate) => {
+                const read = operations.find((v) => v.operation_id === candidate.operation_id);
+                return read?.method === "GET" && candidate.enabled && candidate.role === configured.role
+                  && candidate.arguments.some((input) => input.location === "path_parameters"
+                    && input.name === argument.name && input.selector === argument.selector
+                    && input.source_operation === create)
+                  && candidate.expectations?.some((expectation) =>
+                    !expectation.arguments?.length && expectation.statuses.every(
+                      (status) => [404, 410].includes(status)));
+              }) : [];
+            const lifecycle = {
+              create_operation: create, delete_operation: o.operation_id,
+              id_selector: argument.selector, path_parameter: argument.name,
+              fresh_resource_basis: "操作员确认：每次成功创建分配全新专用资源，清理仅删除本轮该资源。",
+            };
+            const updateLifecycle = (next?: NonNullable<GenericSetup["resource_lifecycles"]>[number]) =>
+              update({ resource_lifecycles: [
+                ...(value.resource_lifecycles || []).filter((r) => r.create_operation !== create),
+                ...(next ? [next] : []),
+              ] });
+            return <div className="configuration-details" key={o.operation_id}>
+            {legacy && <label className="task-option">
               <input type="checkbox" disabled={disabled}
-                checked={(value.resource_lifecycles || []).some((r) => r.create_operation === create
-                  && r.delete_operation === o.operation_id)}
-                onChange={(e) => update({resource_lifecycles: [
-                  ...(value.resource_lifecycles || []).filter((r) => r.create_operation !== create),
-                  ...(e.target.checked ? [{create_operation: create, delete_operation: o.operation_id,
-                    id_selector: argument.selector, path_parameter: argument.name,
-                    fresh_resource_basis: "操作员确认：每次成功创建分配全新专用资源，清理仅删除本轮该资源。"}] : [])]})} />
+                checked={!!authority && !authority.read_operation}
+                onChange={(e) => updateLifecycle(e.target.checked ? lifecycle : undefined)} />
               我确认“{value.operations.find((v) => v.operation_id === create)?.alias || create}”
               每次产生全新测试数据，允许“{configured?.alias}”清理本轮数据并保存复测
-            </label>;
+            </label>}
+            {(reads.length > 0 || authority?.read_operation) && <>
+              <label>为 {configured.alias} 批准的同资源缺失回读
+                <select disabled={disabled} value={authority?.read_operation || ""}
+                  onChange={(e) => updateLifecycle(e.target.value
+                    ? { ...lifecycle, read_operation: e.target.value, deletion_semantics: "visibility" }
+                    : undefined)}>
+                  <option value="">未批准跨路径生命周期</option>
+                  {authority?.read_operation && !reads.some((r) => r.operation_id === authority.read_operation)
+                    && <option value={authority.read_operation}>原回读已失配，请重新选择或移除</option>}
+                  {reads.map((read) => <option key={read.operation_id} value={read.operation_id}>
+                    {read.alias} · {read.operation_id}
+                  </option>)}
+                </select>
+              </label>
+              {authority?.read_operation && <label>删除的业务语义
+                <select disabled={disabled} value={authority.deletion_semantics || "visibility"}
+                  onChange={(e) => updateLifecycle({ ...authority,
+                    deletion_semantics: e.target.value === "soft_delete" ? "soft_delete" : "visibility" })}>
+                  <option value="visibility">普通查询不可见</option>
+                  <option value="soft_delete">软删除，普通查询不可见</option>
+                  {authority.deletion_semantics === "physical_delete" &&
+                    <option value="physical_delete" disabled>原配置要求独立物理删除证据</option>}
+                </select>
+              </label>}
+            </>}
+            {!legacy && !reads.length && !authority?.read_operation
+              && <small>跨路径清理需要同一身份、同一 ID 来源，且先配置批准的 404/410 回读。</small>}
+            </div>;
           })}
           {value.assisted && value.approve_negative_tests && (
             <label className="task-option">
@@ -667,6 +720,32 @@ export function GenericProject({
                           }
                         />
                       </label>
+                      <label>供任务识别的批准术语（每行一个，可填中英文）
+                        <textarea rows={3}
+                          key={JSON.stringify([projectId, o.operation_id, o.scope_aliases])}
+                          defaultValue={(o.scope_aliases || []).join("\n")}
+                          onBlur={(e) => {
+                            const aliases = [...new Set(e.target.value.split(/\r?\n/)
+                              .map((term) => term.trim()).filter(Boolean))];
+                            if (JSON.stringify(aliases) !== JSON.stringify(o.scope_aliases || []))
+                              updateOperation(index, { scope_aliases: aliases });
+                          }} />
+                      </label>
+                      {!!info?.documented_absence_statuses?.length && value.approve_negative_tests
+                        && value.assisted && <label>本次创建的资源删除后回读状态（可选）
+                        <select value={o.expectations?.find((item) => item.rule === absenceRule)?.statuses[0] || ""}
+                          onChange={(e) => {
+                            const status = Number(e.target.value);
+                            updateOperation(index, { expectations: [
+                              ...(o.expectations || []).filter((item) => item.rule !== absenceRule),
+                              ...(status ? [{ statuses: [status], rule: absenceRule }] : []),
+                            ] });
+                          }}>
+                          <option value="">未配置</option>
+                          {info.documented_absence_statuses.map((status) =>
+                            <option key={status} value={status}>HTTP {status}</option>)}
+                        </select>
+                      </label>}
                       {info?.basis && (
                         <p className="caption">建议依据：{info.basis}</p>
                       )}

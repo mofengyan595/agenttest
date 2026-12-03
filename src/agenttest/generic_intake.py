@@ -281,6 +281,10 @@ def analyze_contract(contract: ContractSummary):
             checks=response_checks(op), response_fields=response_fields(op),
             basis=f"OpenAPI {op.method} {op.path} responses / parameters / requestBody",
             authentication_required=bool(op.security) and {} not in op.security))
+        if op.method == "GET":
+            absence = [code for code in (404, 410) if str(code) in op.responses]
+            if absence:
+                suggestions[-1]["documented_absence_statuses"] = absence
         try:
             file_field = upload_field(op)
         except ValueError:

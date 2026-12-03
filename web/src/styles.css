@@ -26,6 +26,8 @@
 .button-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 15px; border-radius: 7px; }
 .rule-list { padding-left: 23px; }
 .rule-list li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.contract-selection { min-inline-size: 0; overflow-wrap: anywhere; }
+.contract-selection code { white-space: normal; }
 .inventory-list { padding-left: 20px; }
 .inventory-list li { margin: 14px 0; }
 .inventory-list li > span { display: block; }

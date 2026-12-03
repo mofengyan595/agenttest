@@ -4,6 +4,7 @@ import json
 import re
 from functools import lru_cache
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import yaml
 from openapi_spec_validator import validate
@@ -13,6 +14,7 @@ from agenttest.diagnostics import Layer, ValidationFailure
 
 MAX_DOCUMENT_BYTES = 1_000_000
 METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+SERVICE_PATHS_EXTENSION = "x-agenttest-apply-server-prefixes"
 
 
 class Operation(BaseModel):
@@ -61,27 +63,34 @@ def load_openapi(raw: bytes | str, *, unwrap: bool = False) -> ContractSummary:
     return _validated_openapi(encoded, unwrap).model_copy(deep=True)
 
 
-@lru_cache(maxsize=16)
-def _validated_openapi(encoded: bytes, unwrap: bool) -> ContractSummary:
-    # Only successful parsing is cached; authority and credentials are checked separately.
+def parse_openapi_document(raw: bytes | str):
+    encoded = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if len(encoded) > MAX_DOCUMENT_BYTES:
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_CONTRACT_EXCEEDS_SIZE_LIMIT")
     try:
-        document = yaml.load(encoded.decode("utf-8"), Loader=UniqueLoader)
+        return yaml.load(encoded.decode("utf-8"), Loader=UniqueLoader)
     except (yaml.YAMLError, UnicodeError, RecursionError) as exc:
         raise ValidationFailure(
             Layer.OPENAPI, "OPENAPI_INVALID_JSON_YAML_DOCUMENT",
             "Invalid JSON/YAML document") from exc
+
+
+@lru_cache(maxsize=16)
+def _validated_openapi(encoded: bytes, unwrap: bool) -> ContractSummary:
+    # Only successful parsing is cached; authority and credentials are checked separately.
+    document = parse_openapi_document(encoded)
     if unwrap and isinstance(document, dict) and set(document) == {"document"}:
         document = document["document"]
     return summarize_openapi(document)
 
 
-def _bounded_tree(document: Any) -> None:
+def _bounded_tree(document: Any, *, max_nodes=20_000) -> None:
     count = 0
 
     def walk(value: Any, depth: int, ancestors: set[int]) -> None:
         nonlocal count
         count += 1
-        if depth > 40 or count > 20_000:
+        if depth > 40 or count > max_nodes:
             raise ValidationFailure(
                 Layer.OPENAPI, "OPENAPI_CONTRACT_NESTING_OR_EXPANSION_EXCEEDS_LIMIT",
                 "Contract nesting or expansion exceeds limit")
@@ -103,10 +112,79 @@ def _bounded_tree(document: Any) -> None:
                 "Document must contain JSON-compatible values")
 
     walk(document, 0, set())
-    if len(json.dumps(document, allow_nan=False).encode()) > MAX_DOCUMENT_BYTES:
+    try:
+        size = len(json.dumps(document, allow_nan=False).encode())
+    except ValueError:
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_DOCUMENT_NONFINITE_NUMBER") from None
+    if size > MAX_DOCUMENT_BYTES:
         raise ValidationFailure(
             Layer.OPENAPI, "OPENAPI_CONTRACT_EXCEEDS_EXPANDED_SIZE_LIMIT",
             "Contract exceeds expanded size limit")
+
+
+def local_pointer_parts(ref):
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_LOCAL_REFERENCE_REQUIRED")
+    if re.search(r"%(?![0-9a-fA-F]{2})", ref):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_LOCAL_REFERENCE_REQUIRED")
+    try:
+        parts = unquote(ref[2:], errors="strict").split("/")
+    except UnicodeError:
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_LOCAL_REFERENCE_REQUIRED") from None
+    if any(re.search(r"~(?![01])", part) for part in parts):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_LOCAL_REFERENCE_REQUIRED")
+    return [part.replace("~1", "/").replace("~0", "~") for part in parts]
+
+
+def local_reference(document, ref):
+    """Resolve an object by local JSON Pointer without a URI loader."""
+    target = document
+    try:
+        for part in local_pointer_parts(ref):
+            if isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]{0,7}", part):
+                target = target[int(part)]
+            elif isinstance(target, dict):
+                target = target[part]
+            else:
+                raise KeyError(part)
+    except (KeyError, IndexError):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_UNRESOLVED_LOCAL_REFERENCE") from None
+    if not isinstance(target, dict):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_REFERENCE_MUST_RESOLVE_TO_AN_OBJECT")
+    return target
+
+
+def operation_service_path(document, path, path_item, operation):
+    """Apply a fixed, unambiguous service prefix. Target origin remains operator-owned."""
+    if (not path.startswith("/") or "//" in path or any(c in path for c in "?#%\\")
+            or any(segment in {".", ".."} for segment in path.split("/"))):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_PATH_INVALID")
+    servers = operation.get("servers", path_item.get("servers", document.get("servers", [])))
+    if not isinstance(servers, list):
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_INVALID_SERVER")
+    prefixes = set()
+    for server in servers:
+        url = server.get("url") if isinstance(server, dict) else None
+        if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+            raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_INVALID_SERVER")
+        try:
+            parts = urlsplit(url)
+            valid_origin = (parts.scheme in {"http", "https"} and bool(parts.hostname)
+                            and parts.username is None and parts.password is None)
+            relative_root = not parts.netloc and not parts.scheme and url.startswith("/")
+            prefix = parts.path.rstrip("/")
+            fixed = bool(re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)*", prefix))
+            if (not (valid_origin or relative_root) or url.startswith("//") or not fixed
+                    or parts.query or parts.fragment or "?" in url or "#" in url
+                    or "\\" in url or "{" in url or "}" in url or "//" in parts.path
+                    or any(part in {".", ".."} for part in prefix.split("/"))):
+                raise ValueError("Invalid server prefix")
+        except ValueError:
+            raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_UNSUPPORTED_SERVER") from None
+        prefixes.add(prefix)
+    if len(prefixes) > 1:
+        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_AMBIGUOUS_SERVER_PREFIX")
+    return next(iter(prefixes), "") + path
 
 
 def _resolve(document: dict) -> dict:
@@ -143,18 +221,7 @@ def _resolve(document: dict) -> dict:
                 raise ValidationFailure(
                     Layer.OPENAPI, "OPENAPI_LOCAL_REFERENCE_REQUIRED",
                     "Only acyclic local JSON Pointer references are supported")
-            target: Any = document
-            try:
-                for part in ref[2:].split("/"):
-                    target = target[part.replace("~1", "/").replace("~0", "~")]
-            except (KeyError, TypeError) as exc:
-                raise ValidationFailure(
-                    Layer.OPENAPI, "OPENAPI_UNRESOLVED_LOCAL_REFERENCE",
-                    "Unresolved local reference") from exc
-            if not isinstance(target, dict):
-                raise ValidationFailure(
-                    Layer.OPENAPI, "OPENAPI_REFERENCE_MUST_RESOLVE_TO_AN_OBJECT",
-                    "Reference must resolve to an object")
+            target = local_reference(document, ref)
             if set(value) - {"$ref", "summary", "description"}:
                 raise ValidationFailure(
                     Layer.OPENAPI, "OPENAPI_REFERENCE_CONSTRAINT_SIBLINGS_ARE_UNSUPPORTED",
@@ -210,6 +277,7 @@ def summarize_openapi(document: dict[str, Any]) -> ContractSummary:
             "securitySchemes must contain objects")
     operations = []
     ids: set[str] = set()
+    effective_routes = set()
     for path, path_spec in paths.items():
         if path.startswith("x-"):
             continue
@@ -278,8 +346,14 @@ def summarize_openapi(document: dict[str, Any]) -> ContractSummary:
                 raise ValidationFailure(
                     Layer.OPENAPI, "OPENAPI_INVALID_OR_UNKNOWN_SECURITY_REQUIREMENTS",
                     "Invalid or unknown security requirements")
+            effective = (operation_service_path(document, path, path_spec, operation)
+                         if document.get(SERVICE_PATHS_EXTENSION) is True else path)
+            route = (method, re.sub(r"\{[^{}]+\}", "{}", effective))
+            if document.get(SERVICE_PATHS_EXTENSION) is True and route in effective_routes:
+                raise ValidationFailure(Layer.OPENAPI, "OPENAPI_SUBSET_DUPLICATE_EFFECTIVE_ROUTE")
+            effective_routes.add(route)
             operations.append(Operation(
-                method=method.upper(), path=path, operation_id=operation_id,
+                method=method.upper(), path=effective, operation_id=operation_id,
                 summary=operation.get("summary"), parameters=list(parameters.values()),
                 request_body=body, responses=responses, security=security,
             ))
