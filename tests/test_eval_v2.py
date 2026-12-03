@@ -434,6 +434,22 @@ def test_paired_faults_fp_fn_and_inconclusive(kind, status):
     assert metrics["coverage"]["denominator"] == 1
 
 
+def test_product_pair_uses_the_frozen_operation_policy_and_selector():
+    normal, fault = report(), report()
+    for item in (normal, fault):
+        item.plan_structure[0].operation_id = item.steps[0].operation_id = "projects-read"
+        item.plan_structure[0].policy_id = "approved_title"
+    fault.outcome = Outcome.ASSERTION_FAILED
+    fault.steps[0].checks = [CheckResult(kind="equals", selector="$.title", passed=False)]
+    target = ("projects-read", "approved_title", "$.title")
+    assert pair_result("C705", "title", normal, fault, True, target=target)["status"] == "DETECTED"
+    wrong = ("projects-read", "approved_title", "$.other")
+    result = pair_result("C705", "title", normal, fault, True, target=wrong)
+    assert result["status"] == "WRONG_MECHANISM"
+    assert pair_result("C705", "title", normal, fault, True, target=(
+        "projects-read", "another_policy", "$.title"))["status"] == "NOT_EXECUTED"
+
+
 def test_unknown_usage_is_null_in_summary():
     tasks = suite("C004", "C005")
     rows = [row(c, model_calls=1) for c in tasks.cases]

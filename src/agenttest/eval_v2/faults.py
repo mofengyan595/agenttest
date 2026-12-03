@@ -16,10 +16,15 @@ def _complete_pass(report):
                     and s.attempts for s, p in zip(report.steps, report.plan_structure)))
 
 
-def pair_result(case_id, mechanism, normal, fault, planned):
-    operation, _ = FAULT_CHECKS[mechanism]
-    policy = {"response_name": "nl_read_v1", "response_id": "nl_read_v1",
-              "create_status": "nl_create_v1", "ownership": "nl_forbidden_v1"}[mechanism]
+def pair_result(case_id, mechanism, normal, fault, planned, *, target=None):
+    if target is None:
+        operation, selector = FAULT_CHECKS[mechanism]
+        policy = {"response_name": "nl_read_v1", "response_id": "nl_read_v1",
+                  "create_status": "nl_create_v1", "ownership": "nl_forbidden_v1"}[mechanism]
+        fault_confirmed = detected(mechanism, fault)
+    else:
+        operation, policy, selector = target
+        fault_confirmed = fault.outcome == Outcome.ASSERTION_FAILED
     target_ids = {s.step_id for s in fault.plan_structure
                   if s.policy_id == policy and s.operation_id == operation}
     targets = [s for s in fault.steps if s.step_id in target_ids and s.operation_id == operation]
@@ -29,8 +34,7 @@ def pair_result(case_id, mechanism, normal, fault, planned):
               and normal.plan_structure == fault.plan_structure)
     control_pass = (_complete_pass(normal)
                     and any(s.step_id in target_ids and s.attempts for s in normal.steps))
-    _, selector = FAULT_CHECKS[mechanism]
-    target_detected = detected(mechanism, fault) and any(
+    target_detected = fault_confirmed and any(
         not c.passed and c.selector == selector
         and c.kind == ("http_status" if selector is None else "equals")
         for s in targets if s.attempts for c in s.checks

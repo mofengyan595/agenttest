@@ -2,11 +2,18 @@
 
 长期产品定位、架构决策和阶段依赖见 [AgentTest 长期开发路线图](ROADMAP.md)。本页记录实际交付和验证结果。历史条目中的 `.eduwork/` 指本地归档。
 
+## 2026-12-03 · G1 跨项目泛化开发评测
+
+- 用原项目接入入口接入固定版本 Vikunja v2.8.0，范围契约 5/5 就绪。冻结六条开发任务和一个故障配对臂；首轮 7/7 尝试，10 次隔离本机业务请求和 10 条可信账本回执。五个可执行控制的计划 Rubric 和断言均通过，严格任务完成 0/5；一条歧义任务澄清，零派发。
+- 浏览器批准后恢复原任务，同身份同 ID 执行创建、读取、删除、404 回读。产品仍保留清理未证明。故障臂捕获同为 HTTP 200 的标题差异并发起只读调查，正式配对因控制证据不足保留 `INCONCLUSIVE_CONTROL`。真实模型、外部业务 HTTP 与独立人工审核均为零，历史 UNKNOWN 未处置。
+- Eval v2 与用量定向 **88 passed**，浏览器 **1 passed**，归档冷验、TypeScript、Ruff 与差异检查通过。优先复核主体范围、跨路径生命周期证据与新留出审核，再决定真实模型综合验收。G1 留工作区。[阶段报告](cross-project-generalization-g1.md) · [留出登记单](g1-holdout-enrollment.md)
+
 ## 2026-12-03 · W1 Web 人工审批与任务恢复
 
 - 工作台读取服务端允许的决定与脱敏预检计划。批准、恢复及未知写入的只读核实独立操作。保留决策历史、请求账本、恢复原因和原写入结果。修复任务报告能绕过所有权接口读取的问题。
 - 本机无密钥浏览器验证批准前及拒绝后零派发、原计划恢复、可信回执不重发，以及未知写入只读核实和归档。越权、CSRF、版本冲突、并发及部署漂移由服务端拦截。P3-B2.8 保持 **0/5、NO-GO**，原门槛 **4/5**。[W1 阶段报告](web-approval-recovery-w1.md) · [操作指南](product-intake-guide.md#查看审批和恢复原任务)
 - Python 定向 **45 passed、2 skipped**，既有进程边界回归 **4 passed**。Web 单测 **90 passed**，Playwright 的 W1 和现有兼容用例共 **11 passed**，TypeScript、Web 构建、Ruff 与差异空白检查通过。
+- W1 已独立提交并推送。远端 `master` 为 `0cf1ae6869fd0073a3f0a4e8b7fa4ca8bb43788b`，CI **7/7**。Linux Web 的 W1 浏览器专项及四项报告回归全部通过，包含 Windows 缺符号链接权限时跳过的两项。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47028173042) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47028172935)
 
 ## 2026-11-30 · A2 确定性只读调度
 
