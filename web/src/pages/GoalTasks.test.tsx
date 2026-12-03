@@ -29,7 +29,7 @@ test("fixed regression reads the completed evidence instead of caching a partial
     if (url.endsWith("/timeline")) return response({events: []});
     if (url === `/api/tasks/${id}`) return response(ended ? {...pending, status: "FINISHED",
       summary: {...pending.summary, outcome: "PASS", fixed_regression_passed: true}} : pending);
-    if (url === `/api/runs/${runId}`) {
+    if (url === `/api/tasks/${id}/reports/${runId}`) {
       reportRequests++;
       return response(ended ? report : {...report, completed: false, outcome: "TEST_INFRA_ERROR",
         steps: report.steps.slice(0, 3).map((s, i) => i === 2 ? {...s,
@@ -84,7 +84,7 @@ test.each([
     request_sha256: "d".repeat(64), status: "INTERRUPTED", plan_version: 1, created_at: 1,
     summary: { mode: "MODEL_DESIGNED", complete: false, cases: [] },
   };
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _options?: RequestInit) => {
     if (url === "/api/task-session") return response({ csrf_token: "local" });
     if (url === "/api/projects") return response({ projects: [] });
     if (url === "/api/project-intake") return response({ projects: [], profiles: [] });
@@ -92,15 +92,17 @@ test.each([
     if (url === "/api/saved-tests") return response({ tests: [] });
     if (url === `/api/tasks/${task.id}`) return response(task);
     if (url.endsWith("/timeline")) return response({ events: [] });
-    if (url.endsWith("/recovery")) return response({ status: task.status, ...recovery }, status);
+    if (url.endsWith("/reviews")) return response({ reviews: [],
+      recovery: { status: task.status, ...recovery } }, status);
     throw new Error("Unexpected request");
   });
   vi.stubGlobal("fetch", fetchMock);
   render(<MemoryRouter initialEntries={[`/tasks?task=${task.id}`]}><GoalTasks /></MemoryRouter>);
   expect(await screen.findByText(message)).toBeVisible();
-  expect(fetchMock).toHaveBeenCalledWith(`/api/tasks/${task.id}/recovery`,
+  expect(fetchMock).toHaveBeenCalledWith(`/api/tasks/${task.id}/reviews`,
     expect.objectContaining({ method: "GET" }));
-  expect(screen.queryByRole("button", { name: /批准|恢复执行/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "批准计划" })).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls.every(([, options]) => options?.method !== "POST")).toBe(true);
 });
 
 test("saved tests load independently of a slow project intake catalog", async () => {
@@ -244,7 +246,7 @@ test("registered project text submits session protected and shows actual evidenc
   expect(screen.getByText("检查通过")).toBeInTheDocument();
   expect(
     screen.getByRole("link", { name: "查看业务、模型与规则证据" }),
-  ).toHaveAttribute("href", `/runs/${"d".repeat(32)}`);
+  ).toHaveAttribute("href", `/runs/${"d".repeat(32)}?task=${task.id}`);
   const call = fetcher.mock.calls.find(
     ([url, init]) => url === "/api/tasks" && init.method === "POST",
   );
@@ -374,7 +376,7 @@ test("groups retain excluded denominators and show approved negative outcomes", 
   expect(screen.getByText(/结构校验通过/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "查看基础计划" })).toHaveAttribute(
     "href",
-    `/runs/${"a".repeat(32)}`,
+    `/runs/${"a".repeat(32)}?task=${task.id}`,
   );
   expect(screen.getByText(/本组未执行，保留在覆盖分母中/)).toBeInTheDocument();
   expect(screen.getByText(/计划合格场景 1\/3/)).toBeInTheDocument();

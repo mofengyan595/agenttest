@@ -58,6 +58,30 @@ jobs:
           PLAYWRIGHT_CHANNEL: chromium
           LANGSMITH_TRACING: 'false'
           LANGCHAIN_TRACING_V2: 'false'
+      - name: Install Linux approval-browser profile
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          python -m venv .venv-review
+          .venv-review/bin/python -m pip install -c requirements-deepagents.lock '.[dev,deepagents]'
+          .venv-review/bin/python -m pip check
+      - name: Linux report ownership and symlink boundaries
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          .venv-review/bin/python -m pytest -q -rs \
+            tests/test_task_service.py::test_task_reports_are_excluded_from_the_public_catalog_and_require_owner \
+            tests/test_console_api.py::test_link_escape_rejected
+      - name: Keyless approval, recovery and unknown-write browser acceptance
+        if: runner.os == 'Linux'
+        run: npm run test:e2e -- e2e/task-review.spec.ts --output test-results/w1
+        env:
+          AGENTTEST_W1_E2E: '1'
+          AGENTTEST_W1_PYTHON: ${{ github.workspace }}/.venv-review/bin/python
+          CONSOLE_BASE_URL: http://127.0.0.1:18065
+          PLAYWRIGHT_CHANNEL: chromium
+          LANGSMITH_TRACING: 'false'
+          LANGCHAIN_TRACING_V2: 'false'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

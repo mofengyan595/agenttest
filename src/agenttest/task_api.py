@@ -296,9 +296,12 @@ def install_task_api(app, service):
 
     @app.get("/api/tasks/{task_id}/reports/{run_id}")
     def owned_report(task_id: str, run_id: str, request: Request):
-        row = lookup(task_id, owner(request))
+        who = owner(request)
+        row = lookup(task_id, who)
         summary = row["summary"]
         runs = {summary.get("run_id"), *[c.get("run_id") for c in summary.get("cases", [])]}
+        runs.update((review.get("verification") or {}).get("run_id")
+                    for review in enabled().reviews.list(task_id, who))
         if run_id not in runs:
             raise HTTPException(404, "Task report not found")
         from agenttest.report_queries import public_report

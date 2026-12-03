@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   intakeApi,
   taskApi,
+  taskRunLink,
   taskTerminal,
   type GoalTask,
   type ProjectChoice,
   type IntakeCatalog,
   type SavedTest,
   type TaskEvent,
-  type TaskRecovery,
 } from "../api/tasks";
 import { outcomes } from "../status";
 import type { Outcome } from "../api/types";
@@ -17,6 +17,7 @@ import { Badge, Notice, PageTitle, Panel } from "../components/ui";
 import { ResultBrief } from "../components/ResultBrief";
 import { ProductResult } from "../components/ProductResult";
 import { LifecycleStatus } from "../components/LifecycleStatus";
+import { TaskExecutionReview } from "../components/TaskExecutionReview";
 
 const phases: Record<string, string> = {
   QUEUED: "已进入队列",
@@ -41,37 +42,6 @@ const states: Record<string, string> = {
   CANCELLED: "已取消",
   INTERRUPTED: "已中断",
 };
-
-const recoveryReasons: Record<string, string> = {
-  HUMAN_APPROVAL_REQUIRED: "等待任务所有者审批。",
-  DURABLE_WRITE_OUTCOME_REQUIRES_REVIEW: "写入结果未知，需要人工复核。",
-  MODEL_USAGE_REQUIRES_RECONCILIATION: "需先核对模型用量。",
-  PROJECT_VERSION_CHANGED_RECHECK_REQUIRED: "项目配置或目标部署已变化，需重新核对。",
-};
-
-function RecoveryNotice({ taskId }: { taskId: string }) {
-  const [recovery, setRecovery] = useState<TaskRecovery | null | undefined>();
-  useEffect(() => {
-    let active = true;
-    taskApi.recovery(taskId).then((status) => {
-      if (active) setRecovery(status);
-    }).catch(() => {
-      if (active) setRecovery(null);
-    });
-    return () => { active = false; };
-  }, [taskId]);
-
-  if (recovery === undefined) return <p>正在核对恢复资格…</p>;
-  if (!recovery) return <p>暂时无法核对恢复资格，请刷新查看。</p>;
-  if (recovery.status !== "INTERRUPTED") return <p>任务状态已变化，请刷新查看。</p>;
-  if (recovery.reason === "REVIEW_INTERRUPT_REBUILD_REQUIRED") {
-    return <p>需先恢复审批暂停点，之后仍须由任务所有者审批。</p>;
-  }
-  return <p>
-    {recovery.resumable === true ? "已具备恢复资格。" : "当前不可恢复。"}
-    {recovery.reason && (recoveryReasons[recovery.reason] || `服务端状态 ${recovery.reason}。`)}
-  </p>;
-}
 
 export function GoalTasks({
   recordsOnly = false,
@@ -105,6 +75,10 @@ export function GoalTasks({
   const [phase, setPhase] = useState("");
   const submission = useRef<{ key: string; id: string } | null>(null);
   const repeatSubmission = useRef<Record<string, string>>({});
+  const refreshSelectedTask = useCallback((task: GoalTask) => {
+    setSelected((current) => current?.id === task.id ? task : current);
+    setTasks((items) => items.map((previous) => previous.id === task.id ? task : previous));
+  }, []);
   const assisted =
     projects.find((p) => p.id === project)?.testing_mode === "MODEL_DESIGNED";
   const missingNegativeChecks = selected?.summary.cases?.filter((c) =>
@@ -640,17 +614,17 @@ export function GoalTasks({
                     {!taskTerminal(selected.status)
                       ? states[selected.status] || selected.status
                       : selected.summary.mode === "MODEL_DESIGNED"
-                        ? selected.summary.complete && missingNegativeChecks === 0
+                        ? selected.status === "FINISHED" && selected.summary.complete && missingNegativeChecks === 0
                           ? selected.summary.checks_passed === false
                             ? "本轮已执行，发现不符合预期的结果"
                             : "本轮方案执行完成"
                           : "本次未全部完成"
                         : selected.summary.mode === "FIXED_REGRESSION"
-                          ? selected.summary.fixed_regression_passed
+                          ? selected.status === "FINISHED" && selected.summary.fixed_regression_passed
                             ? "固定回归检查通过"
                             : "固定回归未通过或未完成"
-                          : selected.summary.complete === true ||
-                              selected.summary.task_satisfied === true
+                          : selected.status === "FINISHED" && (selected.summary.complete === true ||
+                              selected.summary.task_satisfied === true)
                             ? "本次需求已完成"
                             : selected.status === "NEEDS_REVIEW"
                               ? "需要补充信息，需求尚未完成"
@@ -665,8 +639,8 @@ export function GoalTasks({
                       ? `${selected.summary.cases?.filter((c) => c.outcome === "ASSERTION_FAILED").length || 0} 个场景不符合规则，${selected.summary.questions?.filter((q) => !q.confirmed_statuses?.length).length || 0} 项信息待补充。`
                       : selected.summary.mode === "FIXED_REGRESSION"
                         ? "本次独立执行已保存的固定计划与原检查规则，模型已禁用。"
-                        : selected.summary.complete === true ||
-                            selected.summary.task_satisfied === true
+                        : selected.status === "FINISHED" && (selected.summary.complete === true ||
+                            selected.summary.task_satisfied === true)
                           ? "本次已确认的测试范围均已完成，相关检查通过。"
                           : selected.summary.outcome
                             ? outcomes[selected.summary.outcome as Outcome]
@@ -685,12 +659,8 @@ export function GoalTasks({
                       发现响应与已确认预期不一致。请查看业务证据中的实际响应、预期值和请求记录，再定位问题。
                     </p>
                   )}
-                  {selected.status === "INTERRUPTED" && (
-                    <>
-                      <RecoveryNotice key={selected.id} taskId={selected.id} />
-                      <p>已发送请求可能完成，系统不会自动重放写入。</p>
-                    </>
-                  )}
+                  {selected.status === "INTERRUPTED" && selected.summary.context_usage?.requests !== 0 &&
+                    <p>已发送请求可能完成，系统不会自动重放写入。</p>}
                   {selected.status === "CANCELLED" && (
                     <p>已发送请求可能完成；取消不会回滚或重新发送请求。</p>
                   )}
@@ -713,6 +683,8 @@ export function GoalTasks({
                     </p>
                   )}
                 </div>
+                <TaskExecutionReview key={selected.id} taskId={selected.id} taskStatus={selected.status}
+                  csrf={csrf} disabled={busy} onTask={refreshSelectedTask} onSession={setCsrf} />
                 {selected.summary.mode === "MODEL_DESIGNED" && (
                   <ProductResult
                     task={selected}
@@ -748,7 +720,7 @@ export function GoalTasks({
                   <p>正在执行，完成后显示完整请求与检查证据。</p>
                 )}
                 {selected.summary.run_id && taskTerminal(selected.status) && (
-                  <ResultBrief id={selected.summary.run_id} />
+                  <ResultBrief id={selected.summary.run_id} taskId={selected.id} />
                 )}
                 <details open={selected.status === "WAITING_REVIEW"}>
                   <summary>本次测试范围与预算</summary>
@@ -921,7 +893,7 @@ export function GoalTasks({
                           <p>
                             <Link
                               className="inline-link"
-                              to={`/runs/${item.plan_derivation.base_run_id}`}
+                              to={taskRunLink(selected.id, item.plan_derivation.base_run_id)}
                             >
                               查看基础计划
                             </Link>
@@ -965,7 +937,7 @@ export function GoalTasks({
                         {item.run_id && (
                           <Link
                             className="inline-link"
-                            to={`/runs/${item.run_id}`}
+                            to={taskRunLink(selected.id, item.run_id)}
                           >
                             查看分层证据
                           </Link>
@@ -1060,7 +1032,7 @@ export function GoalTasks({
                 {selected.summary.run_id && (
                   <Link
                     className="inline-link"
-                    to={`/runs/${selected.summary.run_id}`}
+                    to={taskRunLink(selected.id, selected.summary.run_id)}
                   >
                     查看业务、模型与规则证据
                   </Link>

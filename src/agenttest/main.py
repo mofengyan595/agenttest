@@ -35,6 +35,7 @@ def create_app(runs_dir: Path = Path("runs"), *,
     app.add_middleware(LocalAccessMiddleware, allowed_origins=allowed_origins)
     registry = public_policies.snapshot() if public_policies else None
     store = ReportStore(runs_dir)
+    shared_task_store = task_service is not None and task_service.reports.root == store.root
     from agenttest.task_api import install_task_api
 
     install_task_api(app, task_service)
@@ -73,6 +74,8 @@ def create_app(runs_dir: Path = Path("runs"), *,
     def run_list(limit: int = Query(20, ge=1, le=100),
                  offset: int = Query(0, ge=0, le=2000), outcome: Outcome | None = None,
                  order: Literal["asc", "desc"] = "desc") -> RunPage:
+        if shared_task_store:
+            return RunPage(items=[], total=0, offset=offset, limit=limit, skipped=0)
         try:
             return list_runs(store, limit=limit, offset=offset, outcome=outcome, order=order)
         except (CatalogLimit, OSError):
@@ -80,14 +83,11 @@ def create_app(runs_dir: Path = Path("runs"), *,
 
     @app.get("/api/runs/{run_id}", response_model=RunReport, response_model_exclude_unset=True)
     def run_result(run_id: str) -> RunReport:
+        if shared_task_store:
+            raise HTTPException(404, "Run not found")
         try:
             return public_report(store.read(run_id), registry)
         except (ValueError, OSError):
-            if task_service is not None and task_service.reports.root != store.root:
-                try:
-                    return public_report(task_service.reports.read(run_id), registry)
-                except (ValueError, OSError):
-                    pass
             raise HTTPException(404, "Run not found") from None
 
     return app

@@ -35,8 +35,8 @@ def main() -> None:
                 raise RuntimeError("OFFLINE_FIXTURE_FAILED")
             if case == "normal":
                 normal = store.read(result["cases"][0]["run_id"])
-        # Extra rows exercise pagination, not additional execution scenarios.
-        for _ in range(9):
+        # Keep one partial page after the standalone error reports are added.
+        for _ in range(7):
             duplicate = normal.model_copy(deep=True, update={"run_id": uuid4().hex, "revision": 0})
             legacy_path = store.save(duplicate)
         # Real catalog edge cases in the disposable namespace only.
@@ -92,7 +92,7 @@ def main() -> None:
             for name, planner, transport in (
                     ("infra", CatalogFixturePlanner(), httpx.MockTransport(timeout)),
                     ("tool", FakeLLM("{"), httpx.MockTransport(timeout))):
-                _, report = await run_goal(project, "创建工单", planner, tasks.reports,
+                _, report = await run_goal(project, "创建工单", planner, store,
                                            environ=env, transport=transport)
                 result[name] = report.run_id
             return result

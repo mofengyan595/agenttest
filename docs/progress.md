@@ -2,11 +2,18 @@
 
 长期产品定位、架构决策和阶段依赖见 [AgentTest 长期开发路线图](ROADMAP.md)。本页记录实际交付和验证结果。历史条目中的 `.eduwork/` 指本地归档。
 
+## 2026-12-03 · W1 Web 人工审批与任务恢复
+
+- 工作台读取服务端允许的决定与脱敏预检计划。批准、恢复及未知写入的只读核实独立操作。保留决策历史、请求账本、恢复原因和原写入结果。修复任务报告能绕过所有权接口读取的问题。
+- 本机无密钥浏览器验证批准前及拒绝后零派发、原计划恢复、可信回执不重发，以及未知写入只读核实和归档。越权、CSRF、版本冲突、并发及部署漂移由服务端拦截。P3-B2.8 保持 **0/5、NO-GO**，原门槛 **4/5**。[W1 阶段报告](web-approval-recovery-w1.md) · [操作指南](product-intake-guide.md#查看审批和恢复原任务)
+- Python 定向 **45 passed、2 skipped**，既有进程边界回归 **4 passed**。Web 单测 **90 passed**，Playwright 的 W1 和现有兼容用例共 **11 passed**，TypeScript、Web 构建、Ruff 与差异空白检查通过。
+
 ## 2026-11-30 · A2 确定性只读调度
 
 - 仅接管原文与 Planning IR 同时证明的首个必做、匿名、无输入 GET。复用 Deep Agents 原生工具消息、`run_open_obligation`、统一 Executor 和可信账本。候选过期、预算不足及 UNKNOWN 保持原门禁，写入及 HITL 不进入接管。
 - 两个合成契约对照已交付 A1，工具调用 **2 → 1**、脚本化模型调用 **3 → 1**、累计模型消息约减 **70%**，均保持一次请求、1/1 覆盖、同一断言及 `COMPLETE`。真实模型和外部业务 HTTP 为零。SQLite 暂停恢复复用原回执，未重复派发。[A2 报告](agent-deterministic-read-a2.md)
 - A2 专项 **16 passed**，工具与执行门禁定向组 **161 passed**（含部分 A2 专项），Focus、Design 和完成口径定向组 **62 passed**，Ruff 与差异空白检查通过。
+- A2 独立提交 `1c08e8def1e19922f634a453167b53bae91897b3` 已推送至 `master`。交付复验 **72 passed**，远端 CI **7/7** 成功。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/46412471571) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/46412471607)
 
 ## 2026-11-30 · A1 领域工具与上下文简化
 

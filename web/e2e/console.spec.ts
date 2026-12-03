@@ -174,7 +174,7 @@ test("display fixture: group budgets, excluded coverage and approved rejection r
     ],
     attempts: [{ ...report.steps[0].attempts[0], status_code: 422 }],
   };
-  await page.route(`**/api/runs/${selected.run_id}`, (route) =>
+  await page.route(`**/api/tasks/*/reports/${selected.run_id}`, (route) =>
     route.fulfill({ json: report }),
   );
   const task = {
@@ -320,7 +320,7 @@ test("real API: project entry, history, evidence and responsive layouts", async 
     page
       .locator(".run-card")
       .first()
-      .getByText(/PASS|ASSERTION_FAILED/),
+      .getByText(new RegExp(`^${catalog.items[0].outcome} ·`)),
   ).toBeVisible();
   expect(
     await page.evaluate(
@@ -359,7 +359,7 @@ test("real API: project entry, history, evidence and responsive layouts", async 
   await expect(page.locator("tbody tr")).toHaveCount(2);
   await expect(page.getByLabel("上一页", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("下一页", { exact: true })).toBeDisabled();
-  await page.getByLabel("结果", { exact: true }).selectOption("TOOL_ERROR");
+  await page.getByLabel("结果", { exact: true }).selectOption("NEEDS_REVIEW");
   await expect(page.getByText("没有符合条件的报告")).toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(0);
   await expect(page.getByLabel("上一页", { exact: true })).toBeDisabled();

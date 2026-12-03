@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -146,8 +147,10 @@ def test_link_escape_rejected(tmp_path, link_kind):
             (store.root / row.run_id).mkdir()
             (store.root / row.run_id / "report.json").symlink_to(
                 outside.root / row.run_id / "report.json")
-    except OSError:
-        pytest.skip("Windows symlink privilege unavailable")
+    except OSError as exc:
+        if sys.platform == "win32" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
     with pytest.raises(ValueError, match="Linked"):
         store.read(row.run_id)
     page = TestClient(create_app(store.root)).get("/api/runs").json()

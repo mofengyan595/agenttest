@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { api } from "../api/client";
+import { taskApi } from "../api/tasks";
 import type { RunReport } from "../api/types";
 import { useQuery } from "../useQuery";
 
@@ -66,15 +66,17 @@ export function EvidenceBrief({ run }: { run: RunReport }) {
             ? "计划或工具执行异常。请查看详细错误和未执行步骤。"
             : failures.length
               ? "下一步：结合详细请求记录复核不符合预期的响应。模型诊断仅为建议。"
-              : "本场景符合已有检查规则；可以保存受支持的测试，再核对本轮覆盖与遗漏。"}
+              : run.outcome === "PASS"
+                ? "本场景符合已有检查规则；可以保存受支持的测试，再核对本轮覆盖与遗漏。"
+                : "现有记录不足以确认本场景符合规则。"}
       </p>
     </div>
   );
 }
 
-export function ResultBrief({ id }: { id: string }) {
+export function ResultBrief({ id, taskId }: { id: string; taskId: string }) {
   const result = useQuery(
-    useCallback((signal: AbortSignal) => api.run(id, signal), [id]),
+    useCallback(() => taskApi.report(taskId, id), [taskId, id]),
   );
   if (result.error) return <p>详细证据暂时无法读取，请打开报告后重试。</p>;
   return result.data ? (

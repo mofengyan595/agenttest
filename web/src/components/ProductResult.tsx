@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { useState } from "react";
-import type { GoalTask } from "../api/tasks";
+import { taskRunLink, type GoalTask } from "../api/tasks";
 import { ProjectInventory } from "./ProjectInventory";
 import { CreationStatus, LifecycleStatus } from "./LifecycleStatus";
 
@@ -115,7 +115,7 @@ export function ProductResult({
           {item.reason === "RESPONSE_CHECK_NOT_APPROVED" && <p>缺少已确认的匹配断言。</p>}
           {item.witnesses.map((w, i) => <p key={i}>
             {w.operation_id} · {w.role || "匿名"} · {w.step_id}
-            {w.run_id && <> · <Link to={`/runs/${w.run_id}`}>查看运行证据</Link></>}
+            {w.run_id && <> · <Link to={taskRunLink(task.id, w.run_id)}>查看运行证据</Link></>}
           </p>)}
         </li>)}</ul>
       </details>}
@@ -346,7 +346,7 @@ export function ProductResult({
             </div>
           ))}
           <div className="button-row">
-            {c.run_id && <Link to={`/runs/${c.run_id}`}>查看详细记录</Link>}
+            {c.run_id && <Link to={taskRunLink(task.id, c.run_id)}>查看详细记录</Link>}
             {c.run_id && result.exports?.[c.run_id]?.available &&
               !(c.kinds?.includes("negative") && c.approved_negative_steps === 0) && (
               <button disabled={busy} onClick={() => save(c.run_id!)}>

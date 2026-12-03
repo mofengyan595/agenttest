@@ -1,7 +1,8 @@
 import { useCallback } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { ArrowLeft, FileCheck2, RefreshCw } from "lucide-react";
 import { api, validRunId } from "../api/client";
+import { taskApi } from "../api/tasks";
 import { useQuery } from "../useQuery";
 import {
   dateLabel,
@@ -50,8 +51,14 @@ export function Inspect() {
 }
 export function RunDetail() {
   const { runId = "" } = useParams();
+  const [params] = useSearchParams();
+  const taskId = params.get("task");
   const query = useQuery(
-    useCallback((signal: AbortSignal) => api.run(runId, signal), [runId]),
+    useCallback((signal: AbortSignal) => {
+      if (taskId === null) return api.run(runId, signal);
+      if (!validRunId(taskId) || !validRunId(runId)) return Promise.reject(new Error("任务或报告编号无效。"));
+      return taskApi.report(taskId, runId);
+    }, [taskId, runId]),
   );
   if (!validRunId(runId))
     return (

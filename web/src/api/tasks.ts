@@ -1,4 +1,6 @@
 /** Task requests are same-origin, session-bound, and never accept target or credential fields. */
+import type { RunReport } from "./types";
+
 export interface ResourceLifecycle {
   create_step: string; cleanup_step: string; owner_run_id: string;
   status: string; resource_id: string | number | null; cleanup_result: string;
@@ -263,7 +265,54 @@ export interface TaskRecovery {
   status: string;
   resumable: boolean;
   reason?: string | null;
+  http_requests_conservatively_used?: number;
+  uncertain_dispatches?: number;
 }
+
+export type TaskReviewDecision = "approve" | "reject" | "archive" | "request_verification";
+
+interface ReviewEvidence {
+  run_id?: string;
+  step_id?: string;
+  attempt?: number;
+  phase?: string;
+}
+
+export interface TaskReview {
+  review_id: string;
+  kind: "VALIDATED_TOOL_PLAN" | "UNKNOWN_WRITE";
+  status: string;
+  version: number;
+  allowed_decisions: TaskReviewDecision[];
+  plan_sha256?: string;
+  risk?: string;
+  operations: { step_id?: string; operation_id: string; method: string; path?: string;
+    policy_id?: string; role?: string | null }[];
+  evidence?: ReviewEvidence[];
+  decisions?: { status: string; version: number; decision_note?: string; decided_at: number }[];
+  verification?: {
+    status: string;
+    run_id?: string;
+    resource_effect?: string;
+    requests?: number;
+    evidence?: ReviewEvidence[];
+    observations?: { step_id: string; outcome: string; http_status: (number | null)[] }[];
+  };
+}
+
+export interface TaskReviews {
+  reviews: TaskReview[];
+  recovery: TaskRecovery;
+}
+
+export class TaskRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
+}
+
+export const taskRunLink = (task: string, run: string) =>
+  `/runs/${encodeURIComponent(run)}?task=${encodeURIComponent(task)}`;
 
 export async function call<T>(
   path: string,
@@ -290,8 +339,11 @@ export async function call<T>(
     throw new Error("无法连接任务服务。");
   });
   if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const detail = payload?.detail;
+    const diagnostic = typeof detail === "string" ? detail : detail?.code;
+    const code = typeof diagnostic === "string" ? diagnostic : undefined;
     if (response.status === 422) {
-      const payload = await response.json().catch(() => null);
       const messages: Record<string, string> = {
         SELECT_UNIQUE_OPERATIONS: "请选择不同的测试接口；接口较多时会分组安排。",
         ISOLATED_ENVIRONMENT_CONFIRMATION_REQUIRED:
@@ -319,7 +371,6 @@ export async function call<T>(
         OPENAPI_VALUE_LENGTH: "输入长度不符合文档限制。",
         OPENAPI_VALUE_BOUND: "输入数值超出了文档限制。",
       };
-      const code = payload?.detail?.code;
       if ((code === "CSV_HEADER_EVIDENCE_REQUIRED" || code === "CSV_ASSERTION_COLUMN_UNKNOWN") &&
           Array.isArray(payload.detail.fields) && payload.detail.fields.length === 2) {
         const [operation, selector] = payload.detail.fields;
@@ -337,12 +388,14 @@ export async function call<T>(
     const errors: Record<number, string> = {
       401: "本地会话已过期，请刷新页面。",
       403: "本地会话校验失败，请刷新页面。",
+      404: "当前会话无法读取此记录。",
       409: "计划、项目版本或补充上下文已变化，请重新检查项目并新建独立任务。重复提交不会再次执行。",
       413: "接口文档过大，请使用不超过 1 MB 的 JSON 或 YAML 文件。",
       422: "需求或项目配置需要核对。请检查文档格式、授权配置和服务端账号，再重新检查。",
       503: "测试服务未启用。请运行 scripts/start_web.ps1 启动本地产品；模型设置读取本机 .env，可在网页接入自己的接口。",
     };
-    throw new Error(errors[response.status] || "任务服务暂不可用。");
+    throw new TaskRequestError(errors[response.status] || "任务服务暂不可用。",
+      response.status, code);
   }
   if (archive) return (await response.blob()) as T;
   return (await response.json().catch(() => {
@@ -364,7 +417,13 @@ export const taskApi = {
   projects: () => call<{ projects: ProjectChoice[] }>("/api/projects"),
   list: () => call<{ tasks: GoalTask[] }>("/api/tasks"),
   read: (id: string) => call<GoalTask>(`/api/tasks/${id}`),
-  recovery: (id: string) => call<TaskRecovery>(`/api/tasks/${id}/recovery`),
+  reviews: (id: string) => call<TaskReviews>(`/api/tasks/${id}/reviews`),
+  decide: (csrf: string, id: string, review: TaskReview, decision: TaskReviewDecision) =>
+    call<TaskReview>(`/api/tasks/${id}/reviews/${review.review_id}/decision`, csrf,
+      { decision, version: review.version }),
+  resume: (csrf: string, id: string) => call<GoalTask>(`/api/tasks/${id}/resume`, csrf, {}),
+  report: (id: string, run: string) =>
+    call<RunReport>(`/api/tasks/${encodeURIComponent(id)}/reports/${encodeURIComponent(run)}`),
   timeline: (id: string) =>
     call<{ events: TaskEvent[] }>(`/api/tasks/${id}/timeline`),
   saved: () => call<{ tests: SavedTest[] }>("/api/saved-tests"),

@@ -34,6 +34,9 @@
 .product-result h3 { margin: 24px 0 12px; font-size: 17px; }
 .coverage-summary { display: grid; gap: 8px; padding: 16px; background: #f2f7f4; border-radius: 8px; }
 .scenario-card, .finding-card { border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 12px 0; }
+.task-review > h3 { margin-top: 0; }
+.task-review-record { border-top: 1px solid var(--border); padding: 10px 0; }
+.task-review-record h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
 .finding-card { border-left: 4px solid #b66b25; background: #fffaf2; }
 .scenario-heading { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .scenario-card a { color: var(--accent); text-decoration: underline; }

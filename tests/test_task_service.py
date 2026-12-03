@@ -269,6 +269,40 @@ async def test_api_session_csrf_and_project_authorization_are_server_owned(tmp_p
     await svc.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separate_catalog", [False, True])
+async def test_task_reports_are_excluded_from_the_public_catalog_and_require_owner(
+        tmp_path, separate_catalog):
+    pytest.importorskip("langgraph")
+    svc = service(tmp_path)
+    public_root = tmp_path / "public" if separate_catalog else svc.reports.root
+    origin = "http://127.0.0.1:5173"
+    transport = httpx.ASGITransport(create_app(public_root, task_service=svc),
+                                    client=("127.0.0.1", 12345))
+    try:
+        async with (httpx.AsyncClient(transport=transport, base_url=origin) as owner,
+                    httpx.AsyncClient(transport=transport, base_url=origin) as other):
+            token = (await owner.get("/api/task-session")).json()["csrf_token"]
+            await other.get("/api/task-session")
+            result = await owner.post("/api/tasks", headers={"origin": origin,
+                "x-agenttest-csrf": token}, json=dict(project_id="tickets", user_task="创建工单",
+                    submission_id=uuid4().hex))
+            assert result.status_code == 202
+            task_id = result.json()["id"]
+            if worker := svc._workers.get(task_id):
+                await worker
+            task = (await owner.get(f"/api/tasks/{task_id}")).json()
+            run_id = task["summary"]["run_id"]
+            owned = f"/api/tasks/{task_id}/reports/{run_id}"
+            assert (await owner.get(owned)).status_code == 200
+            assert (await other.get(owned)).status_code == 404
+            for client in (owner, other):
+                assert (await client.get(f"/api/runs/{run_id}")).status_code == 404
+                assert (await client.get("/api/runs")).json()["items"] == []
+    finally:
+        await svc.close()
+
+
 def test_sqlite_rejects_linked_metadata_file(tmp_path):
     import os
 

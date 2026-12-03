@@ -239,7 +239,7 @@ test("product intake uses a new contract, real configured model and actual loopb
       .toBe(true);
     const report = done.summary.run_id
       ? await (
-          await page.request.get(`${origin}/api/runs/${done.summary.run_id}`)
+          await page.request.get(`${origin}/api/tasks/${task.id}/reports/${done.summary.run_id}`)
         ).json()
       : null;
     await writeFile(
