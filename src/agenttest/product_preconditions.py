@@ -148,18 +148,9 @@ def add_batch_cleanup(project, scenario):
         if (owner is None or owner.operation_id != rule.create_operation
                 or owner.role != delete.role or bound.select != rule.id_selector):
             continue
-        approved = [p for p in policies.values() if absence_expectation(p)
-                    and delete.role in p.roles
-                    and operations[p.operation_id].method == "GET"
-                    and operations[p.operation_id].path == operations[delete.operation_id].path
-                    and len(p.binding_rules) == 1
-                    and (binding := p.binding_rules[0]).location == "path_parameters"
-                    and binding.name == rule.path_parameter
-                    and binding.source_policy_id == owner.policy_id
-                    and binding.source_selector == bound.select]
-        if len(approved) != 1:
+        policy = approved_absence_read(owner.policy_id, delete.role, rule, operations, policies)
+        if policy is None:
             continue
-        policy = approved[0]
         if any(step.policy_id == policy.id and step.path_parameters == delete.path_parameters
                for step in steps[index + 1:]):
             continue
@@ -179,21 +170,26 @@ def _identity(step, name):
     return (binding.from_step, binding.select)
 
 
-def approved_absence_read(project, create_policy_id, role, rule, operations, policies):
+def approved_absence_read(create_policy_id, role, rule, operations, policies):
     """The one approved absence (404/410) read that can prove this resource is gone.
 
     The approval must be reachable from the creation: same path as the approved deletion, a
     ``GET``, one path binding fed by *this* create policy and selector. Anything else is not a
     proof for this resource, and more than one candidate is ambiguous rather than a licence.
     """
+    from agenttest.lifecycle import lifecycle_read_matches
+
     deletion = operations.get(rule.delete_operation)
     if deletion is None:
         return None
     candidates = []
     for candidate in policies.values():
         operation = operations.get(candidate.operation_id)
-        if (not absence_expectation(candidate) or operation is None or operation.method != "GET"
-                or operation.path != deletion.path or role not in candidate.roles
+        if (not absence_expectation(candidate) or operation is None
+                or not lifecycle_read_matches(rule, operation, deletion)
+                or role not in candidate.roles
+                or rule.read_operation is not None and (not candidate.assertions.reviewed
+                    or not candidate.assertions.source.strip())
                 or len(candidate.binding_rules) != 1):
             continue
         binding = candidate.binding_rules[0]
@@ -242,8 +238,9 @@ def cleanup_read_back_report(project, scenario) -> dict:
                      if later.operation_id == rule.delete_operation
                      and (later_policy := policies.get(later.policy_id)) is not None
                      and later_policy.negative is None
+                     and (rule.read_operation is None or later.role == step.role)
                      and _identity(later, rule.path_parameter) == identity]
-        approved = approved_absence_read(project, policy.id, step.role, rule, operations, policies)
+        approved = approved_absence_read(policy.id, step.role, rule, operations, policies)
         row = dict(create_step=step.id, create_index=index, create_operation=step.operation_id,
                    create_policy=policy.id, delete_operation=rule.delete_operation,
                    path_parameter=rule.path_parameter, proof_kind=ABSENCE_READ_BACK,
@@ -258,6 +255,7 @@ def cleanup_read_back_report(project, scenario) -> dict:
             last = max(deletions)
             reads = [offset for offset, later in enumerate(scenario.steps)
                      if offset > last and later.policy_id == approved.id
+                     and (rule.read_operation is None or later.role == step.role)
                      and _identity(later, rule.path_parameter) == identity]
             row.update(status=PROVEN if reads else READ_BACK_MISSING,
                        delete_step=scenario.steps[last].id, delete_index=last,

@@ -207,7 +207,8 @@ def _ratio(measured, total):
     return dict(measured=len(measured), total=total, ratio=round(len(measured) / total, 4))
 
 
-def build(project, summary, text: str | None = None, *, selected_policies=None) -> dict:
+def build(project, summary, text: str | None = None, *, selected_policies=None,
+          subject=None) -> dict:
     """Build the four-scope ledger for one round; safe to call before any request.
 
     ``selected_policies`` carries the round's own actionable obligation ids (the same rows the
@@ -218,7 +219,8 @@ def build(project, summary, text: str | None = None, *, selected_policies=None) 
     text = text if text is not None else str(summary.get("user_task") or "")
     classification = classify_task(text)
     kind = classification["kind"]
-    subject = subject_scope(project, text, kind)
+    if subject is None:
+        subject = subject_scope(project, text, kind)
     subject = dict(subject, kind=kind)
     focus = dict(summary.get("focus") or {})
     evidence = executed_evidence(summary)

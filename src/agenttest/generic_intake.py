@@ -89,6 +89,7 @@ class IntakeOperation(StrictModel):
     creation: ResourceCreation | None = None
     public_evidence: list[str] = Field(default_factory=list, max_length=30)
     after_operations: list[str] = Field(default_factory=list, max_length=20)
+    scope_aliases: list[str] = Field(default_factory=list, max_length=12)
 
     @field_validator("credential_inputs")
     @classmethod
@@ -115,6 +116,8 @@ class IntakeOperation(StrictModel):
             data.pop("public_evidence", None)
         if not self.after_operations:
             data.pop("after_operations", None)
+        if not self.scope_aliases:
+            data.pop("scope_aliases", None)
         return data
 
 
@@ -556,7 +559,8 @@ def build_generic_project(key, document, contract, setup, authorized_ips=(), env
                     source=source + ":OPERATOR_EXPECTATION_RULE",
                     status=ExpectedStatus(codes=expectation.statuses))}))
         goals.append(GoalTemplate(id=f"action_{index + 1}", aliases=[item.alias],
-            policy_id=policy_ids[item.operation_id], role=item.role))
+            policy_id=policy_ids[item.operation_id], role=item.role,
+            scope_aliases=item.scope_aliases))
     # Reject cycles before a task can spend model or HTTP budget.
     edges = {item.operation_id: [*item.after_operations, *[a.source_operation
              for a in item.arguments if a.source_operation]] for item in selected}

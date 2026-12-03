@@ -29,6 +29,17 @@ class ResourceLifecycle(StrictModel):
     id_selector: str
     path_parameter: str
     fresh_resource_basis: str = Field(min_length=10, max_length=500)
+    read_operation: str | None = None
+    deletion_semantics: Literal["visibility", "soft_delete", "physical_delete"] = "visibility"
+
+    @model_serializer(mode="wrap")
+    def legacy_defaults(self, handler):
+        data = handler(self)
+        if self.read_operation is None:
+            data.pop("read_operation", None)
+        if self.deletion_semantics == "visibility":
+            data.pop("deletion_semantics", None)
+        return data
 
 
 class ResourceCreation(StrictModel):

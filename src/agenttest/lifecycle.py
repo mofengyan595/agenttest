@@ -2,10 +2,24 @@
 
 import re
 
+from agenttest.json_values import json_equal
 from agenttest.report import Outcome, fingerprint
 from agenttest.selectors import select, validate_selector
 
 READS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _path_parameters(operation):
+    return set(re.findall(r"\{([^{}]+)\}", operation.path))
+
+
+def lifecycle_read_matches(rule, operation, deletion):
+    if operation.method != "GET":
+        return False
+    if rule.read_operation is None:
+        return operation.path == deletion.path
+    return (operation.operation_id == rule.read_operation
+            and _path_parameters(operation) == {rule.path_parameter})
 
 
 def validate_lifecycle_authority(contract, target):
@@ -26,13 +40,49 @@ def validate_lifecycle_authority(contract, target):
         if (not target.allow_mutations or target.environment != "isolated"
                 or rule.create_operation in seen or not create or not delete
                 or create.method != "POST" or delete.method != "DELETE"
-                or "{" in create.path or delete.path != create.path.rstrip("/")
-                    + "/{" + rule.path_parameter + "}"
                 or any(r.login_operation == rule.create_operation for r in target.roles.values())):
             raise ValueError("LIFECYCLE_AUTHORITY_INVALID")
         target.permit(rule.create_operation, create.method)
         target.permit(rule.delete_operation, delete.method)
+        if rule.read_operation is None:
+            if ("{" in create.path or delete.path != create.path.rstrip("/")
+                    + "/{" + rule.path_parameter + "}" or rule.deletion_semantics != "visibility"):
+                raise ValueError("LIFECYCLE_AUTHORITY_INVALID")
+        else:
+            read = operations.get(rule.read_operation)
+            if (read is None or not lifecycle_read_matches(rule, read, delete)
+                    or _path_parameters(delete) != {rule.path_parameter}):
+                raise ValueError("LIFECYCLE_AUTHORITY_INVALID")
+            target.permit(rule.read_operation, read.method)
         seen.add(rule.create_operation)
+
+
+def _approved_parent_address(step, policy, expected):
+    if set(step.path_parameters) != expected:
+        return False
+    fixed = {rule.name: rule.literal_schema or {} for rule in policy.binding_rules
+             if rule.location == "path_parameters" and rule.source_policy_id is None}
+    return all(binding.from_step is None and len(values := fixed.get(name, {}).get("enum", [])) == 1
+               and json_equal(binding.value, values[0])
+               for name, binding in step.path_parameters.items())
+
+
+def approved_absence_after(scenario, creation, rule, deletion, operations, policies):
+    from agenttest.product_preconditions import approved_absence_read
+
+    policy = approved_absence_read(creation.policy_id, creation.role, rule, operations, policies)
+    identity = (creation.id, rule.id_selector)
+    later = scenario.steps[scenario.steps.index(deletion) + 1:]
+    candidates = [step for step in later if policy is not None and step.policy_id == policy.id
+                  and step.operation_id == rule.read_operation and step.role == creation.role
+                  and bool(operations[step.operation_id].security) == bool(step.role)
+                  and set(step.path_parameters) == {rule.path_parameter}
+                  and (binding := step.path_parameters[rule.path_parameter])
+                  and (binding.from_step, binding.select) == identity
+                  and not step.poll and not step.read_retries]
+    if len(candidates) != 1:
+        raise ValueError("LIFECYCLE_APPROVED_ABSENCE_REQUIRED")
+    return candidates[0]
 
 
 def lifecycle_plan(contract, target, scenario, registry, *, require_fresh_reads=True):
@@ -60,11 +110,16 @@ def lifecycle_plan(contract, target, scenario, registry, *, require_fresh_reads=
         rules = [r for r in target.resource_lifecycles
                  if r.create_operation == step.operation_id]
         if rules:
-            if (len(rules) != 1 or op.method != "POST" or step.path_parameters
-                    or policy.negative or not policy.assertions.status
-                    or policy.assertions.status.codes != [201]):
-                raise ValueError("LIFECYCLE_FRESH_CREATE_REQUIRED")
             rule = rules[0]
+            parent_approved = (_approved_parent_address(step, policy, _path_parameters(op))
+                               if rule.read_operation is not None else not step.path_parameters)
+            reviewed = policy.assertions.reviewed and policy.assertions.source.strip()
+            if (len(rules) != 1 or op.method != "POST" or not parent_approved
+                    or policy.negative or not policy.assertions.status
+                    or policy.assertions.status.codes != [201]
+                    or rule.read_operation is not None and (
+                        not reviewed or bool(op.security) != bool(step.role))):
+                raise ValueError("LIFECYCLE_FRESH_CREATE_REQUIRED")
             if require_fresh_reads and any(b.from_step and b.from_step not in creates
                     for b in [*step.body.values(), *step.query.values()]):
                 raise ValueError("LIFECYCLE_READ_PREPARATION_REQUIRED")
@@ -87,18 +142,30 @@ def lifecycle_plan(contract, target, scenario, registry, *, require_fresh_reads=
             raise ValueError("LIFECYCLE_MUTATION_DATA_SCOPE_REQUIRED")
         create_op = operations[source.operation_id]
         expected_path = create_op.path.rstrip("/") + "/{" + parameter + "}"
-        if op.path != expected_path:
+        if (rule.read_operation is None and op.path != expected_path
+                or rule.read_operation is not None and step.operation_id != rule.delete_operation):
             raise ValueError("LIFECYCLE_RESOURCE_PATH_MISMATCH")
         if op.method == "DELETE":
             if (step.operation_id != rule.delete_operation or step.body or step.query
                     or policy.negative or not policy.assertions.status
                     or any(c not in {200, 204} for c in policy.assertions.status.codes)):
                 raise ValueError("LIFECYCLE_CLEANUP_POLICY_REQUIRED")
+            if rule.read_operation is not None and (
+                    not policy.assertions.reviewed or not policy.assertions.source.strip()
+                    or bool(op.security) != bool(step.role)
+                    or not any(item.location == "path_parameters" and item.name == parameter
+                               and item.source_policy_id == source.policy_id
+                               and item.source_selector == rule.id_selector
+                               for item in policy.binding_rules)):
+                raise ValueError("LIFECYCLE_CLEANUP_POLICY_REQUIRED")
             deletes[source.id] = step
         elif op.method not in {"PUT", "PATCH"}:
             raise ValueError("LIFECYCLE_MUTATION_UNSUPPORTED")
     if not creates or set(creates) != set(deletes):
         raise ValueError("LIFECYCLE_PREPARATION_AND_CLEANUP_REQUIRED")
+    for key, (source, rule) in creates.items():
+        if rule.read_operation is not None:
+            approved_absence_after(scenario, source, rule, deletes[key], operations, policies)
     return {key: (source, rule, deletes[key]) for key, (source, rule) in creates.items()}
 
 
@@ -158,13 +225,17 @@ class CreationJournal:
 class LifecycleJournal:
     """No resume method. Interrupted journals are evidence, never instructions to retry."""
 
-    def __init__(self, plan, report):
+    def __init__(self, plan, report, *, absences=None):
         self.plan, self.report = plan, report
         self.rows = {}
+        self.absences = absences or {}
         for key, (_, rule, cleanup) in plan.items():
             row = dict(create_step=key, cleanup_step=cleanup.id, owner_run_id=report.run_id,
                        status="NOT_CREATED", resource_id=None, id_sha256=None,
                        basis=rule.fresh_resource_basis, cleanup_result="NOT_SENT")
+            if key in self.absences:
+                row.update(absence_step=self.absences[key].id,
+                           declared_deletion_semantics=rule.deletion_semantics)
             self.rows[key] = row
         report.resource_lifecycle = list(self.rows.values())
 
@@ -207,8 +278,26 @@ class LifecycleJournal:
             if row.get("mutation_step") == step.id:
                 row.update(status="OWNED", mutation_result=result.outcome.value)
             if row["cleanup_step"] == step.id:
+                if row.get("absence_step"):
+                    if not result.attempts or result.attempts[-1].error_code:
+                        continue
+                    if (result.outcome == Outcome.PASS
+                            and result.attempts[-1].status_code in {200, 204}):
+                        row.update(status="DELETE_ACKNOWLEDGED",
+                                   cleanup_result="READ_BACK_REQUIRED")
+                        continue
                 row.update(status="CLEANED" if result.outcome == Outcome.PASS
                            else "CLEANUP_PENDING", cleanup_result=result.outcome.value)
+            if row.get("absence_step") == step.id and row["status"] == "DELETE_ACKNOWLEDGED":
+                status = result.attempts[-1].status_code if result.attempts else None
+                if result.outcome == Outcome.PASS and status in {404, 410}:
+                    row.update(cleanup_observation="NOT_VISIBLE", absence_http_status=status)
+                    if row["declared_deletion_semantics"] != "physical_delete":
+                        row.update(status="CLEANED", cleanup_result="PASS")
+                elif (result.outcome == Outcome.ASSERTION_FAILED
+                      and status is not None and 200 <= status < 300):
+                    row.update(status="CLEANUP_PENDING", cleanup_result="ASSERTION_FAILED",
+                               cleanup_observation="STILL_VISIBLE", absence_http_status=status)
 
     def reconcile_unsent(self):
         """A rejected preflight is not an unknown sent request; retain the failed result."""

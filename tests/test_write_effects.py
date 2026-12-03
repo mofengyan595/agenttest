@@ -54,12 +54,12 @@ def test_an_approved_rejection_without_a_read_back_is_a_write_not_a_resource():
     assert resources["creation_unproven"] == 1
 
 
-def test_a_rejection_with_an_approved_read_back_proves_no_side_effect():
+def test_a_rejected_post_needs_correlated_observation_not_an_approved_absence_row():
     row = case(steps=[step(policy_id="negative_parcel", status=422)],
                absence=[dict(policy_id="parcel_absence", satisfied=True)])
     effects = analyse([row], {"negative_parcel": policy(negative=True),
                               "parcel_absence": policy(sources=["negative_parcel"])})
-    assert effects["counts"][NO_SIDE_EFFECT_PROVEN] == 1
+    assert effects["counts"][CREATION_UNPROVEN] == 1
     assert effects["created"] == 0
 
 

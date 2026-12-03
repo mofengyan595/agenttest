@@ -1013,6 +1013,18 @@ def validate_requirement_links(requirements, context, selection):
             raise ValidationFailure(Layer.MODEL, 'FOCUS_REQUIREMENT_SOURCE_INVALID')
         if atom.get('future_only') and item.disposition != 'deferred':
             raise ValidationFailure(Layer.MODEL, 'FOCUS_FUTURE_SCOPE_INVALID')
+        approved_source = context.get('approved_scope_sources', {}).get(item.source_id)
+        if approved_source:
+            operations = set(approved_source['operations'])
+            mapped_operations = {action.operation_id for action in item.actions}
+            if approved_source['ambiguous'] or operations - set(context['approved_ids']):
+                if item.actions or selection.mode in {'selected', 'all_ready'}:
+                    raise ValidationFailure(Layer.POLICY, 'FOCUS_APPROVED_SUBJECT_UNRESOLVED')
+            elif selection.mode in {'selected', 'all_ready'} and not operations <= (
+                    mapped_operations | set(item.blocked_operation_ids)):
+                raise ValidationFailure(Layer.MODEL, 'FOCUS_APPROVED_SUBJECT_OMITTED')
+            if context.get('closed_approved_scope') and mapped_operations - operations:
+                raise ValidationFailure(Layer.POLICY, 'FOCUS_APPROVED_SUBJECT_CHANGED')
         entries = predicates.get(atom['source_id'])
         if (not item.actions and previous is not None and previous.disposition == 'required'
                 and len(previous.actions) == 1 and previous.actions[0].operation_id

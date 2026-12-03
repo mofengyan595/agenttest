@@ -113,10 +113,17 @@ def creation_observations(target, scenario):
 
 def observation_receipts(project, scenario, case):
     """Match the actual on-wire key, approved policy, phase order and zero-count checks."""
-    measured = {entry["step_id"]: entry for entry in case.get("evidence", ())}
+    evidence = case.get("evidence", ())
+    measured = {entry["step_id"]: entry for entry in evidence}
+    if len(measured) != len(evidence):
+        return {}
+    positions = {entry["step_id"]: index for index, entry in enumerate(evidence)}
     policies = {policy.id: policy for policy in project.registry.definitions()}
     receipts = {}
     for before, write, after, rule in observations(project.target, scenario):
+        if not (positions.get(before.id, -1) < positions.get(write.id, -1)
+                < positions.get(after.id, -1)):
+            continue
         if (before.policy_id != after.policy_id or not _empty_lookup(
                 policies[before.policy_id], rule) or not policies[write.policy_id].negative):
             continue
@@ -127,6 +134,8 @@ def observation_receipts(project, scenario, case):
                     if name.casefold() == rule.request_header.casefold()), None)
         status = (actual.get("attempt") or {}).get("status_code")
         if (not isinstance(key, str) or len(key) != 32 or not actual.get("executed")
+                or actual.get("operation_id") != write.operation_id
+                or actual.get("policy_id") != write.policy_id or actual.get("role") != write.role
                 or actual.get("outcome") != "PASS" or type(status) is not int
                 or not 400 <= status < 500):
             continue
@@ -139,6 +148,8 @@ def observation_receipts(project, scenario, case):
                    "query", {}).get(rule.query_parameter) == key
                and any(check.get("selector") == rule.count_selector and check.get("passed")
                        and check.get("kind") == "equals"
+                       and ((value := check.get("actual")) == "[REDACTED]"
+                            or type(value) is int and value == 0)
                        for check in read.get("checks", []))
                for read, step in zip(reads, (before, after), strict=True)):
             receipts[write.id] = dict(before_step=before.id, after_step=after.id,

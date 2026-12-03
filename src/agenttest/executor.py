@@ -213,12 +213,18 @@ class Executor:
 
         creations = CreationJournal(self.config, report)
         if self.config.resource_lifecycles and not observation:
-            from agenttest.lifecycle import LifecycleJournal, lifecycle_plan
+            from agenttest.lifecycle import LifecycleJournal, approved_absence_after, lifecycle_plan
 
             try:
-                lifecycle = LifecycleJournal(lifecycle_plan(
+                plan = lifecycle_plan(
                     self.contract, self.config, scenario, self.registry,
-                    require_fresh_reads=False), report)
+                    require_fresh_reads=False)
+                definitions = {p.id: p for p in self.registry.definitions()}
+                absences = {key: approved_absence_after(scenario, create, rule, delete,
+                                                         operations, definitions)
+                            for key, (create, rule, delete) in plan.items()
+                            if rule.read_operation is not None}
+                lifecycle = LifecycleJournal(plan, report, absences=absences)
             except ValueError:
                 report.cleanup = "此场景缺少完整且已授权的数据生命周期，不能保存为写回归。"
         timeout = httpx.Timeout(

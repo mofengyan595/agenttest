@@ -361,13 +361,16 @@ def scripted_gateway(scope):
     return httpx.MockTransport(respond)
 
 
-def build_app(data, upstream, origin, project_id, roles, events, flags, web_port):
+def build_app(data, upstream, origin, project_id, roles, events, flags, web_port,
+              *, intake_transform=None, run_profile=None):
     contract = canonical_json(scope_contract(upstream))
     plans, rows, observations, pair_reports = {}, [], [], {}
     arm = {"index": None, "freeze": None, "baseline": 0, "variant": None}
     archive = data / "archive"
     archive.mkdir()
     inputs = intake(contract, origin, project_id)
+    if intake_transform is not None:
+        intake_transform(inputs["generic"])
     settings = ModelSettings(
         model="g1-scripted",
         base_url="https://g1-model.invalid/v1",
@@ -461,6 +464,8 @@ def build_app(data, upstream, origin, project_id, roles, events, flags, web_port
             max_business_requests=12,
             model_provider_http=0,
         )
+        if run_profile:
+            archive_inputs.update(run_profile=run_profile, project_identity=approved.identity())
         cfg = ProductEvalConfig(max_cases_attempted=7, max_http_requests=12)
         arm.update(
             freeze=Freeze(ROOT, suite, archive_inputs, cfg, archive),
@@ -681,7 +686,7 @@ def build_app(data, upstream, origin, project_id, roles, events, flags, web_port
     return app
 
 
-def main():
+def main(*, intake_transform=None, run_profile=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
@@ -702,7 +707,8 @@ def main():
         load_openapi(canonical_json(scope_contract(upstream)))
         project, roles = seed(client)
         with observed_transport(upstream_origin, roles, project) as (origin, events, flags):
-            app = build_app(data, upstream, origin, project, roles, events, flags, args.port)
+            app = build_app(data, upstream, origin, project, roles, events, flags, args.port,
+                            intake_transform=intake_transform, run_profile=run_profile)
             app.state.server = uvicorn.Server(
                 uvicorn.Config(app, host="127.0.0.1", port=args.port, proxy_headers=False)
             )

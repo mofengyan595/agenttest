@@ -255,6 +255,52 @@ def _named_operations(operations, text):
     return named
 
 
+def approved_scope_sources(project, atoms):
+    """Match operator-approved labels to exact original clauses, independently of Focus."""
+    goals = [goal for goal in getattr(getattr(project, "catalog", None), "goals", ())
+             if goal.scope_aliases]
+    if not goals:
+        return {}
+    policies = _policies(project)
+    aliases = {}
+    for goal in goals:
+        if goal.policy_id in policies:
+            operation_id = policies[goal.policy_id].operation_id
+            for alias in goal.scope_aliases:
+                aliases.setdefault(alias.casefold(), set()).add(operation_id)
+    if not aliases:
+        return {}
+    witnesses = {}
+    for atom in atoms:
+        if atom["future_only"] or atom["constraint"]:
+            continue
+        text = atom["text"].casefold()
+        matched = {}
+        for alias, operations in aliases.items():
+            pattern = re.escape(alias)
+            if alias.isascii():
+                pattern = r"(?<![A-Za-z0-9_-])" + pattern + r"(?![A-Za-z0-9_-])"
+            for match in re.finditer(pattern, text):
+                matched[match.span()] = operations | matched.get(match.span(), set())
+        longest = []
+        rightmost = -1
+        for (_, end), ops in sorted(matched.items(), key=lambda item: (item[0][0], -item[0][1])):
+            if end > rightmost:
+                longest.append(ops)
+                rightmost = end
+        contract_operations = project.contract.operations
+        named = _named_operations(contract_operations, atom["text"])
+        named.update(op.operation_id for op in contract_operations if "-" in op.operation_id
+                     and re.search(r"(?<![A-Za-z0-9_-])" + re.escape(op.operation_id.casefold())
+                                   + r"(?![A-Za-z0-9_-])", text))
+        ambiguous = any(len(ops) > 1 and len(ops & named) != 1 for ops in longest)
+        if longest or named:
+            operations = named | set().union(*(ops & named or ops for ops in longest))
+            witnesses[atom["source_id"]] = dict(
+                operations=sorted(operations), ambiguous=ambiguous, approved_alias=bool(longest))
+    return witnesses
+
+
 def _specific_investigation(operations, text):
     """Recognize a single qualified subject followed by reproduction/evidence clauses."""
     head, *tail = re.split(r"[，,。；;\n]", text)
@@ -340,6 +386,23 @@ def subject_scope(project, text: str, kind: str) -> dict:
                     policy_ids=sorted({row["policy_id"] for row in scope}),
                     basis="原文明确要求完整上线前检查", cues=sorted(set(cues)),
                     resolved=bool(scope), bounded=True, whole_project=True)
+    from agenttest.request_requirements import evidence_fragment, request_atoms
+
+    atoms = request_atoms(original)
+    witnesses = approved_scope_sources(project, atoms)
+    witnessed = {op for row in witnesses.values() for op in row["operations"]}
+    approved = {op.operation_id for op in allowed}
+    problems = sorted({atom["source_id"] for atom in atoms
+                       if (row := witnesses.get(atom["source_id"])) is not None
+                       and (row["ambiguous"] or set(row["operations"]) - approved)})
+    if problems:
+        return dict(operations=[], policy_ids=[], resolved=False, bounded=False, cues=[],
+                    basis="原文中的批准术语有歧义或引用未授权操作", unresolved_sources=problems)
+    active = [atom for atom in atoms if not atom["future_only"] and not atom["constraint"]
+              and not evidence_fragment(atom)]
+    approved_alias = any(row["approved_alias"] for row in witnesses.values())
+    scoped = bool(approved_alias and witnessed and active
+                  and all(atom["source_id"] in witnesses for atom in active))
     lifecycle_methods = set(methods)
     if re.search(r"清理", original):
         lifecycle_methods.add("DELETE")
@@ -348,8 +411,11 @@ def subject_scope(project, text: str, kind: str) -> dict:
     narrow = (_specific_investigation(allowed, original) if kind == INVESTIGATION else
               _explicit_lifecycle(allowed, policies, original, lifecycle_methods)
               if kind == FUNCTIONAL else set())
-    bounded = bool(narrow)
-    if narrow:
+    bounded = bool(narrow or scoped)
+    if scoped:
+        subject_operations = witnessed | narrow
+        basis = "原文匹配项目批准的操作术语"
+    elif narrow:
         subject_operations = lexical | narrow
         basis = "原文明确的主体及已批准的资源身份关系"
     elif lexical:
@@ -425,8 +491,12 @@ def subject_scope(project, text: str, kind: str) -> dict:
     subject_operations |= {policies[identifier].operation_id for identifier in policy_ids
                            if identifier in policies}
     resolved = bool(subject_operations and policy_ids)
+    unresolved_sources = [atom["source_id"] for atom in active
+                          if atom["source_id"] not in witnesses] if approved_alias else []
     return dict(operations=sorted(subject_operations), policy_ids=sorted(policy_ids),
                 basis=basis, cues=sorted(set(cues)), resolved=resolved, bounded=bounded,
+                **({"source_operations": witnesses} if scoped else {}),
+                **({"unresolved_sources": unresolved_sources} if unresolved_sources else {}),
                 **({"optional_presence_policy": optional_presence} if optional_presence else {}))
 
 
@@ -837,6 +907,20 @@ def _investigation_criteria(project, summary, scope_rows, subject, kind):
     return rows
 
 
+def _physical_deletion_requested(text):
+    from agenttest.request_requirements import request_atoms
+
+    pattern = re.compile(
+        r"物理删除|永久删除|彻底删除|硬删除|\b(?:hard[- ]delet\w*|permanent(?:ly)? delet\w*)\b",
+        re.IGNORECASE)
+    if not pattern.search(text or ""):
+        return False
+    return any(not atom["constraint"] and not atom["future_only"]
+               and not re.search(r"\b(?:do not|must not|never|without|avoid)\b",
+                                 atom["text"], re.IGNORECASE)
+               and pattern.search(atom["text"]) for atom in request_atoms(text))
+
+
 def evaluate(project, summary, text, *, stop=None) -> dict:
     """The deterministic completion report for one round; no model output is trusted here."""
     stop = dict(stop or {})
@@ -855,6 +939,15 @@ def evaluate(project, summary, text, *, stop=None) -> dict:
         specific = _investigation_criteria(project, summary, scope_rows, subject, kind)
     else:
         specific = _functional_criteria(project, summary, scope_rows, subject, kind)
+    if subject.get("unresolved_sources"):
+        specific += [_criterion(
+            "APPROVED_SUBJECT_RESOLVED", "批准的操作术语可以从原文唯一确定", UNMET,
+            "仍有原文子句缺少唯一且已授权的操作见证。",
+            dict(sources=subject["unresolved_sources"]))]
+    if _physical_deletion_requested(text):
+        specific += [_criterion(
+            "PHYSICAL_DELETION_PROVEN", "证明资源已物理删除", UNMET,
+            "当前回读证明限定查询可见性，需要另行批准物理删除的观测依据。", {})]
     questions = _questions_in_scope(summary, kind, subject)
     if kind in {FUNCTIONAL, REGRESSION, INVESTIGATION}:
         specific = specific + [_criterion(
@@ -874,7 +967,7 @@ def evaluate(project, summary, text, *, stop=None) -> dict:
 
     chosen_scope = approved_scope(project, summary) if subject.get("whole_project") else (
         scope_rows["scope"])
-    ledger = build_ledger(project, summary, text, selected_policies=with_producers(
+    ledger = build_ledger(project, summary, text, subject=subject, selected_policies=with_producers(
         project, [row["policy_id"] for row in chosen_scope]))
     summary["scope_ledger"] = ledger
     specific = specific + completion_rows(ledger)
@@ -892,6 +985,8 @@ def evaluate(project, summary, text, *, stop=None) -> dict:
               and not confirmed)
     pending = [dict(item="question", detail=question.get("question"),
                     operation_id=question.get("operation_id")) for question in questions]
+    pending.extend(dict(item="requirement", detail=source_id)
+                   for source_id in subject.get("unresolved_sources", ()))
     pending.extend(dict(item="obligation", detail=item["policy_id"],
                         operation_id=item["operation_id"]) for item in scope_rows["missing"])
     pending.extend(dict(item="resource", detail=row.get("create_step")
@@ -908,6 +1003,7 @@ def evaluate(project, summary, text, *, stop=None) -> dict:
         evidence_produced=bool(_executed_cases(summary)),
         obligations_covered=(bool(scope_rows["measured"]) and not scope_rows["missing"]
                              and not scope_rows["blocked"]
+                             and not subject.get("unresolved_sources")
                              and not ledger["requested"]["missing_evidence"]),
         task_complete=complete,
         anomalies_found=bool(confirmed),

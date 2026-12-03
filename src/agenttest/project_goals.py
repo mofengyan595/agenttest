@@ -30,6 +30,14 @@ class GoalTemplate(StrictModel):
     role: str | None
     # A policy's approved state transition changes the applicable read assertion.
     variants: list[GoalVariant] = Field(default_factory=list, max_length=8)
+    scope_aliases: list[str] = Field(default_factory=list, max_length=12)
+
+    @model_serializer(mode="wrap")
+    def legacy_scope_aliases(self, handler):
+        data = handler(self)
+        if not self.scope_aliases:
+            data.pop("scope_aliases", None)
+        return data
 
 
 class GoalCatalog(StrictModel):
@@ -43,8 +51,9 @@ class GoalCatalog(StrictModel):
         aliases = [a for g in self.goals for a in g.aliases]
         if len(set(ids)) != len(ids) or len(set(aliases)) != len(aliases):
             raise ValueError("Duplicate goal vocabulary")
-        for text in [*aliases, *self.resource_aliases]:
-            if len(text) > 80 or validate_user_task(text) != text:
+        scope_aliases = [term for goal in self.goals for term in goal.scope_aliases]
+        for text in [*aliases, *self.resource_aliases, *scope_aliases]:
+            if not text.strip() or len(text) > 80 or validate_user_task(text) != text:
                 raise ValueError("Invalid public goal vocabulary")
         for goal in self.goals:
             if (len({v.after_goal for v in goal.variants}) != len(goal.variants)

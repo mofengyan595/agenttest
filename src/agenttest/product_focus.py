@@ -846,8 +846,19 @@ async def select_focus(project, model, task_context, *, environ, notes="", timeo
     from agenttest.request_requirements import request_atoms
 
     context['request_atoms'] = request_atoms(context['user_task'])
-    from agenttest.task_completion import project_variant_scope_sources
+    from agenttest.task_completion import (
+        approved_scope_sources,
+        classify_task,
+        project_variant_scope_sources,
+        subject_scope,
+    )
 
+    if operation_sources := approved_scope_sources(project, context["request_atoms"]):
+        context["approved_scope_sources"] = operation_sources
+        text = context["user_task"]
+        subject = subject_scope(project, text, classify_task(text)["kind"])
+        if subject.get("source_operations"):
+            context["closed_approved_scope"] = True
     if scope_sources := project_variant_scope_sources(
             project, context['user_task'], context['request_atoms']):
         context['trusted_scope_clauses'] = scope_sources

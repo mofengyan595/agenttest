@@ -196,8 +196,19 @@ async def test_isolated_observation_counts_only_correlated_actual_requests(
     case["negative_post_observations"] = observation_receipts(project, scenario, case)
     assert for_case(case, policies)[0]["status"] == NO_SIDE_EFFECT_PROVEN
 
+    before, write, after = case["evidence"]
+    assert observation_receipts(project, scenario, dict(evidence=[write, after, before])) == {}
+    assert observation_receipts(project, scenario, dict(evidence=[
+        before, write, {**after, "operation_id": "unapproved_lookup"}])) == {}
+    uncorrelated = dict(evidence=[write], absence_expectations=[
+        dict(policy_id=write["policy_id"], satisfied=True)])
+    assert for_case(uncorrelated, policies)[0]["status"] == CREATION_UNPROVEN
+
     count = next(check for check in case["evidence"][-1]["checks"]
                  if check["selector"] == "$.count")
+    count["actual"] = 1
+    assert observation_receipts(project, scenario, case) == {}
+    count["actual"] = 0
     count["passed"] = False
     case["negative_post_observations"] = observation_receipts(project, scenario, case)
     assert for_case(case, policies)[0]["status"] == CREATION_UNPROVEN

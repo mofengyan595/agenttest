@@ -17,6 +17,9 @@ test("G1 freezes an upstream Vikunja development schedule and uses normal produc
   const root = path.resolve("..");
   const data =
     process.env.AGENTTEST_G1_OUTPUT || path.join("runs", `g1-${randomUUID()}`);
+  const server = process.env.AGENTTEST_G2_REPLAY === "1"
+    ? "scripts/serve_g2_g1_replay.py"
+    : "scripts/serve_g1_eval.py";
   const listener = createServer();
   await new Promise<void>((resolve) =>
     listener.listen(0, "127.0.0.1", resolve),
@@ -38,7 +41,7 @@ test("G1 freezes an upstream Vikunja development schedule and uses normal produc
     [
       "-X",
       "utf8",
-      "scripts/serve_g1_eval.py",
+      server,
       "--binary",
       binary!,
       "--data",

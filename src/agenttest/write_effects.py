@@ -45,6 +45,7 @@ PROVEN = frozenset({CREATED_AND_CLEANED, NO_SIDE_EFFECT_PROVEN})
 
 LIFECYCLE_OWNED = "OWNED"
 LIFECYCLE_CREATED = frozenset({LIFECYCLE_OWNED, "CLEANED", "CLEANUP_PENDING",
+                               "DELETE_ACKNOWLEDGED",
                                "CLEANUP_OUTCOME_UNKNOWN", "MUTATION_OUTCOME_UNKNOWN",
                                "RESOURCE_ID_UNVERIFIED"})
 LIFECYCLE_UNKNOWN = "CREATE_OUTCOME_UNKNOWN"
@@ -75,6 +76,10 @@ def _absence_verified(case, policy_id, step_id, policies=None):
     lifecycle = _row_for_step(case.get("resource_lifecycle") or (), step_id)
     for row in case.get("absence_expectations") or ():
         if not row.get("satisfied"):
+            continue
+        if lifecycle and lifecycle.get("absence_step") and (
+                row.get("step_id") != lifecycle["absence_step"]
+                or lifecycle.get("cleanup_observation") != "NOT_VISIBLE"):
             continue
         if row.get("step_id"):
             read = evidence.get(row["step_id"], {})
@@ -142,7 +147,7 @@ def classify(*, case, step, lifecycle_row, policies) -> dict:
     if status_code is not None:
         basis.append(f"HTTP_{status_code}")
 
-    if not step.get("executed") or not step.get("request"):
+    if not step.get("executed") or not (step.get("attempt") or step.get("request")):
         return dict(status=NO_SIDE_EFFECT_PROVEN, step_id=step_id, policy_id=policy_id,
                     operation_id=step.get("operation_id"), method=step.get("method"),
                     cleanup_proven=True, replay_allowed=False,
@@ -181,7 +186,9 @@ def classify(*, case, step, lifecycle_row, policies) -> dict:
                             policy_id=policy_id, operation_id=step.get("operation_id"),
                             method=step.get("method"), cleanup_proven=True,
                             replay_allowed=False, basis=[*basis, "ABSENCE_READ_BACK"],
-                            detail="创建有绑定标识，已批准的删除后回读证明资源已消失。")
+                            detail=("创建有绑定标识，删除后从批准的查询入口回读不可见。"
+                                    if row.get("absence_step") else
+                                    "创建有绑定标识，已批准的删除后回读证明资源已消失。"))
             return dict(status=CLEANUP_UNPROVEN, step_id=step_id, policy_id=policy_id,
                         operation_id=step.get("operation_id"), method=step.get("method"),
                         cleanup_proven=False, replay_allowed=False,
@@ -190,6 +197,21 @@ def classify(*, case, step, lifecycle_row, policies) -> dict:
                                 "204 本身不是清理证明。"),
                         diagnostic=dict(code=CLEANUP_UNPROVEN,
                                         basis="DELETE_RECEIPT_WITHOUT_READ_BACK"))
+        if state == "DELETE_ACKNOWLEDGED":
+            proof_required = ("PHYSICAL_DELETION_NOT_PROVEN" if
+                              row.get("declared_deletion_semantics") == "physical_delete"
+                              else "APPROVED_READ_BACK_NOT_PROVEN")
+            return dict(status=CLEANUP_UNPROVEN, step_id=step_id, policy_id=policy_id,
+                        operation_id=step.get("operation_id"), method=step.get("method"),
+                        cleanup_proven=False, replay_allowed=False, basis=[*basis, proof_required],
+                        detail="删除请求已获回执，要求的清理证明尚不充分。",
+                        diagnostic=dict(code=CLEANUP_UNPROVEN, basis=proof_required))
+        if state == "CLEANUP_OUTCOME_UNKNOWN" and row.get("absence_step"):
+            return dict(status=CLEANUP_UNPROVEN, step_id=step_id, policy_id=policy_id,
+                        operation_id=step.get("operation_id"), method=step.get("method"),
+                        cleanup_proven=False, replay_allowed=False, basis=basis,
+                        detail="删除请求已派发，结果未知。保留资源待核实。",
+                        diagnostic=dict(code=CLEANUP_UNPROVEN, basis=state))
         if state in {"CLEANUP_PENDING"} or row.get("cleanup_result") not in {None, "PASS",
                                                                           "NOT_SENT"}:
             return dict(status=CREATED_CLEANUP_FAILED, step_id=step_id,
@@ -215,8 +237,7 @@ def classify(*, case, step, lifecycle_row, policies) -> dict:
                         basis=[*basis, "CORRELATED_ABSENCE_BEFORE_AND_AFTER"],
                         detail="同一关联键在批准的前后观测中均无匹配资源。",
                         cleanup_receipt=observation)
-        absence = _absence_verified(case, policy_id, step_id, policies)
-        if absence:
+        if step.get("method") != "POST" and _absence_verified(case, policy_id, step_id, policies):
             return dict(status=NO_SIDE_EFFECT_PROVEN, step_id=step_id, policy_id=policy_id,
                         operation_id=step.get("operation_id"), method=step.get("method"),
                         cleanup_proven=True, replay_allowed=False,
@@ -271,10 +292,15 @@ def for_case(case, policies=None) -> list[dict]:
     """
     policies = policies or {}
     lifecycle = case.get("resource_lifecycle") or ()
+    cross_path_deletes = {row["cleanup_step"] for row in lifecycle if row.get("absence_step")}
     rows = []
-    for step in case.get("evidence") or ():
+    for step in [*(case.get("evidence") or ()), *(case.get("cleanup_evidence") or ())]:
         method = str(step.get("method") or "").upper()
-        if method not in WRITE_METHODS:
+        if (method == "DELETE" and step.get("step_id") in cross_path_deletes
+                and _attempt_unknown(step)):
+            rows.append(classify(case=case, step=step, lifecycle_row=None, policies=policies))
+            continue
+        if method not in WRITE_METHODS or step.get("cleanup"):
             continue
         row = _row_for_step(lifecycle, step.get("step_id"))
         if row is None and method != "POST":
