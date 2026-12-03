@@ -148,7 +148,8 @@ def add_batch_cleanup(project, scenario):
         if (owner is None or owner.operation_id != rule.create_operation
                 or owner.role != delete.role or bound.select != rule.id_selector):
             continue
-        policy = approved_absence_read(owner.policy_id, delete.role, rule, operations, policies)
+        policy = approved_absence_read(
+            project, owner.policy_id, delete.role, rule, operations, policies)
         if policy is None:
             continue
         if any(step.policy_id == policy.id and step.path_parameters == delete.path_parameters
@@ -170,7 +171,7 @@ def _identity(step, name):
     return (binding.from_step, binding.select)
 
 
-def approved_absence_read(create_policy_id, role, rule, operations, policies):
+def approved_absence_read(project, create_policy_id, role, rule, operations, policies):
     """The one approved absence (404/410) read that can prove this resource is gone.
 
     The approval must be reachable from the creation: same path as the approved deletion, a
@@ -240,7 +241,7 @@ def cleanup_read_back_report(project, scenario) -> dict:
                      and later_policy.negative is None
                      and (rule.read_operation is None or later.role == step.role)
                      and _identity(later, rule.path_parameter) == identity]
-        approved = approved_absence_read(policy.id, step.role, rule, operations, policies)
+        approved = approved_absence_read(project, policy.id, step.role, rule, operations, policies)
         row = dict(create_step=step.id, create_index=index, create_operation=step.operation_id,
                    create_policy=policy.id, delete_operation=rule.delete_operation,
                    path_parameter=rule.path_parameter, proof_kind=ABSENCE_READ_BACK,

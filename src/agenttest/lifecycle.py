@@ -70,7 +70,8 @@ def _approved_parent_address(step, policy, expected):
 def approved_absence_after(scenario, creation, rule, deletion, operations, policies):
     from agenttest.product_preconditions import approved_absence_read
 
-    policy = approved_absence_read(creation.policy_id, creation.role, rule, operations, policies)
+    policy = approved_absence_read(
+        None, creation.policy_id, creation.role, rule, operations, policies)
     identity = (creation.id, rule.id_selector)
     later = scenario.steps[scenario.steps.index(deletion) + 1:]
     candidates = [step for step in later if policy is not None and step.policy_id == policy.id
