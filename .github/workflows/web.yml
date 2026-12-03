@@ -63,7 +63,7 @@ jobs:
         working-directory: .
         run: |
           python -m venv .venv-review
-          .venv-review/bin/python -m pip install -c requirements-deepagents.lock '.[dev,deepagents]'
+          .venv-review/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents]'
           .venv-review/bin/python -m pip check
       - name: Linux report ownership and symlink boundaries
         if: runner.os == 'Linux'

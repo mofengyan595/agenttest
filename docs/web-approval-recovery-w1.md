@@ -36,6 +36,6 @@ Pop-Location
 
 Python 定向 API 与报告回归 **45 passed、2 skipped**，两项跳过均因本机 Windows 无符号链接权限。原进程边界的回执及未知写入用例 **4 passed**。Web 单测 **90 passed**，W1 浏览器流程 **1 passed**，原控制台、反馈和重启持久化用例 **10 passed**。TypeScript、Web 构建、Ruff 和 `git diff --check` 通过。
 
-Linux Web CI 使用独立的现有 Deep Agents 锁定环境，运行 W1 浏览器流程及报告所有权、文件与目录符号链接四个定向用例。Windows 保留原有 Web 流程，只有确认为系统缺少符号链接权限才跳过对应测试。
+Linux Web CI 使用独立的现有 Deep Agents 锁定环境，运行 W1 浏览器流程及报告所有权、文件与目录符号链接四个定向用例。首次作业的两个符号链接用例通过，两个所有权用例在安装版环境中找不到仓库示例。切换到现有 Web 流程使用的可编辑安装，使仓库夹具按原路径加载。Windows 保留原有 Web 流程，只有确认为系统缺少符号链接权限才跳过对应测试。[首次 Linux 作业](https://github.com/mofengyan595/agenttest/actions/runs/47027029873/job/143982354004)
 
 本次证据限于合成项目和本机授权流程。C1.1、C2 默认关闭，A2 的必做只读范围保持。P3-B2.8 保持 **0/5、NO-GO**，原门槛 **4/5**。下一阶段可用独立授权的陌生契约检查非匿名身份和工作台长任务体验。
