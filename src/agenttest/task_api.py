@@ -61,7 +61,7 @@ class PermissionAnswer(StrictModel):
     project_version: int = Field(ge=1)
 
 
-async def body(request, model, limit=12_000):
+async def body(request, model, limit=12_000, *, scoped_intake=False):
     if request.headers.get("content-type", "").split(";")[0] != "application/json":
         raise HTTPException(415, "JSON required")
     data = bytearray()
@@ -70,7 +70,16 @@ async def body(request, model, limit=12_000):
             raise HTTPException(413, "Task input too large")
         data.extend(part)
     try:
-        return model.model_validate(bounded_json(data.decode("utf-8"), limit))
+        payload = bounded_json(data.decode("utf-8"), limit)
+    except (ValueError, TypeError, RecursionError):
+        if scoped_intake and len(data) > 1_100_000:
+            raise HTTPException(413, "Task input too large") from None
+        raise HTTPException(422, "Task input rejected") from None
+    if (scoped_intake and len(data) > 1_100_000
+            and (not isinstance(payload, dict) or not isinstance(payload.get("contract_subset"), dict))):
+        raise HTTPException(413, "Task input too large")
+    try:
+        return model.model_validate(payload)
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(422, "Task input rejected") from None
 
@@ -192,7 +201,7 @@ def install_task_api(app, service):
         from agenttest.project_intake import IntakeInput
 
         who = owner(request, True)
-        payload = await body(request, IntakeInput, 2_200_000)
+        payload = await body(request, IntakeInput, 2_200_000, scoped_intake=True)
         try:
             return await run_contract_import(enabled().intake.save, payload, who, project_id)
         except TaskConflict as exc:

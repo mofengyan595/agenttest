@@ -145,5 +145,21 @@ async def test_confirm_rederives_subset_and_keeps_execution_disabled(tmp_path):
             assert record["contract_subset"]["source_sha256"] == selection["source_sha256"]
             assert record["document"] == preview["document"]
             assert not service.db.model_usage_blocked()
+
+            # A large escaped JSON envelope needs explicit scoped confirmation.
+            original = json.loads(raw)
+            original["info"]["description"] = '"' * 280_000
+            expanded = json.dumps(original, ensure_ascii=False)
+            projected = preview_openapi_subset(expanded, ["GET /health"])
+            confirmation = {k: projected[k] for k in selection}
+            direct = json.dumps({"name": "Oversized direct intake", "document": expanded})
+            assert len(direct) > 1_100_000
+            headers["content-type"] = "application/json"
+            assert (await client.post("/api/project-intake", content=direct,
+                                      headers=headers)).status_code == 413
+            scoped = json.dumps({"name": "Large scoped intake", "document": expanded,
+                                 "contract_subset": confirmation})
+            saved = await client.post("/api/project-intake", content=scoped, headers=headers)
+            assert saved.status_code == 201, saved.text
     finally:
         await service.close()
