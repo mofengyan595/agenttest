@@ -7,10 +7,7 @@ from pydantic import Field, model_validator
 from agenttest.safety import StrictModel
 
 
-class ProviderUsageReceipt(StrictModel):
-    call_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    task_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+class ProviderUsageEvidence(StrictModel):
     source: Literal["OPERATOR_VERIFIED_PROVIDER_RECORD"]
     provider_reference: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$")
     evidence_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -31,10 +28,19 @@ class ProviderUsageReceipt(StrictModel):
         return self
 
 
-class UnknownUsageException(StrictModel):
+class ProviderUsageReceipt(ProviderUsageEvidence):
     call_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     task_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class UnknownUsageAuthority(StrictModel):
     source: Literal["EXPLICIT_OPERATOR_EXCEPTION"]
     authorization_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     scope: Literal["THIS_CALL_ONLY_PRESERVE_UNKNOWN"]
+
+
+class UnknownUsageException(UnknownUsageAuthority):
+    call_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    task_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")

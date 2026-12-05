@@ -32,7 +32,7 @@
 
 示例验证三臂各自的退出码、实际派发、故障命中的原断言和漂移原因。任一期待不一致会使示例 Job 失败。正式流水线运行单个正常臂时可直接使用 pytest 的非零失败退出。示例只使用无认证公开读取与进程内传输，不发布项目库、凭据或资产源数据。实际项目应由运行环境提供已批准配置和凭据。
 
-工作流需要先合入仓库，随后从 Actions 手动运行。本轮 R1 留工作区，因此仅在本机执行了工作流的浏览器与 pytest 命令。最终本地归档位于 `.eduwork/r1em/` 和 `.eduwork/r1cim/`。[GitHub Actions 示例](../.github/workflows/regression-r1-example.yml)
+R1 已独立推送为 `34e1de417d7cb945374635129a1019b85220abdb`，标准 CI **7/7**。三臂示例由工作流文件发布触发，远端 Job 及归档上传成功，也可从 Actions 手动运行。归档含 14 个文件，冷读 JUnit、报告和派发序列。正常和注错分别派发 1 次 GET，注错的原 `$.version` 等值断言失败。漂移的 pytest 失败由 `FIXED_PLAN_SNAPSHOT_CHANGED` 产生，零派发。已核验归档 ZIP 的远端 SHA-256，下载副本位于 `.eduwork/r1-actions-47073306007.zip`，原本机证据保留。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47073306021) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47073306071) · [三臂示例及归档](https://github.com/mofengyan595/agenttest/actions/runs/47073306007)
 
 Python 定向 **61 passed**，Web 定向单测 **19 passed**，浏览器闭环 **1 passed**。TypeScript、生产构建、Ruff 和差异空白检查通过。
 

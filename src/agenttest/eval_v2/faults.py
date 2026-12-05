@@ -6,9 +6,14 @@ from agenttest.defect_evaluation import FAULT_CHECKS, detected, evidence
 from agenttest.report import Outcome
 
 
-def _complete_pass(report):
+def _complete_pass(report, *, fixed_product=False):
+    completion = (report.task_mode in {"operator_plan", "model_designed"}
+                  and report.plan_valid and report.dsl_valid and report.policy_authorized
+                  and report.task_satisfied is None
+                  and all(r["status"] == "CLEANED" for r in report.resource_lifecycle)
+                  if fixed_product else report.task_satisfied is True)
     return (report.outcome == Outcome.PASS and report.workflow_completed is True
-            and report.completed and report.task_satisfied is True
+            and report.completed and completion
             and bool(report.plan_structure)
             and all(s.outcome == Outcome.PASS for s in report.steps)
             and len(report.steps) == len(report.plan_structure)
@@ -16,7 +21,7 @@ def _complete_pass(report):
                     and s.attempts for s, p in zip(report.steps, report.plan_structure)))
 
 
-def pair_result(case_id, mechanism, normal, fault, planned, *, target=None):
+def pair_result(case_id, mechanism, normal, fault, planned, *, target=None, fixed_product=False):
     if target is None:
         operation, selector = FAULT_CHECKS[mechanism]
         policy = {"response_name": "nl_read_v1", "response_id": "nl_read_v1",
@@ -32,7 +37,11 @@ def pair_result(case_id, mechanism, normal, fault, planned, *, target=None):
     paired = (normal.scenario_sha256 == fault.scenario_sha256
               and normal.user_task_sha256 == fault.user_task_sha256
               and normal.plan_structure == fault.plan_structure)
-    control_pass = (_complete_pass(normal)
+    if fixed_product:
+        authority = ("contract_sha256", "policy_registry_sha256", "target_config_sha256")
+        paired = paired and all(getattr(normal, key) and getattr(normal, key) == getattr(fault, key)
+                                for key in authority)
+    control_pass = (_complete_pass(normal, fixed_product=fixed_product)
                     and any(s.step_id in target_ids and s.attempts for s in normal.steps))
     target_detected = fault_confirmed and any(
         not c.passed and c.selector == selector
@@ -45,7 +54,7 @@ def pair_result(case_id, mechanism, normal, fault, planned, *, target=None):
         status = "INCONCLUSIVE_CONTROL"
     elif target_detected:
         status = "DETECTED"
-    elif _complete_pass(fault):
+    elif _complete_pass(fault, fixed_product=fixed_product):
         status = "FALSE_NEGATIVE"
     elif fault.outcome == Outcome.ASSERTION_FAILED:
         status = "WRONG_MECHANISM"
