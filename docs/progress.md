@@ -7,6 +7,7 @@
 - 按两次授权分别落账 32 条 UNKNOWN 例外与 1 条遗留 PENDING 例外。已核对原批次 Ctrl+C 和退出记录，遗留请求的派发及用量仍未知。原状态、摘要、账本与历史评分保持，例外仅适用于本次 E1。[用量审核单](e1-usage-review.md)
 - E1.0 和集中审核提交 `1356dac` 的远端 CI **7/7**。最终入口定向 **30 passed**，C701 MockTransport 产品闭环和 503 停机控制通过。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47490506573) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47490506486)
 - ecnu-max C701 首次严格完成。真实生成 6 次、15,731 tokens、隔离夹具派发 1 次，原生工具回执匹配。触发冻结调用上限后，其余 5 个 ECNU 位置为 NOT_ATTEMPTED。GPT 与 Claude 各生成一次，HTTP 200 且用量可核对，分别因 Focus 顶层结构和 JSON 语法被拒绝，零业务派发。全批 8 次真实生成、34,306 tokens、外部业务 HTTP 为 0。P3-B2.8 历史 0/5、NO-GO 及 4/5 门槛保持。[E1 冻结与首次结果](e1-product-evaluation-plan.md)
+- 真实入口首个交付提交 `a79743d` 的基础环境 CI 捕获了测试导入 LangGraph 的问题。将该可选导入移入实际运行故障配对的函数，保留基础环境中的无网络传输测试。[首次失败日志](https://github.com/mofengyan595/agenttest/actions/runs/47493301305/job/145590684583)
 
 ## 2026-12-03 · E1.0 离线交付与评测准入
 

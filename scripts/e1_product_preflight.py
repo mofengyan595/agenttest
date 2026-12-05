@@ -48,7 +48,6 @@ from agenttest.report import ReportStore, fingerprint
 from agenttest.safety import StrictModel
 from agenttest.task_service import TaskService
 from agenttest.task_store import TERMINAL, TaskStore
-from agenttest.workflow import FakeLLM, Workflow, WorkflowBudget
 
 ROOT = Path(__file__).resolve().parents[1]
 G2 = ROOT / ".eduwork/g1-vikunja-2.8.0/g2-replay/archive"
@@ -367,6 +366,8 @@ async def terminal(service, task_id, seconds=90):
 
 
 async def fixed_pair(project, scenario, case, output):
+    from agenttest.workflow import FakeLLM, Workflow, WorkflowBudget
+
     reports, counts = [], []
     for fault in (False, True):
         target = Target(fault)
