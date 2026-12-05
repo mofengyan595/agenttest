@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from dataclasses import dataclass
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
@@ -29,9 +30,21 @@ FROZEN_SHA = "e1875154939b6c2734cc6ee0631668cabb8748f2a27ff688a443ac4f027102aa"
 REVIEW_SHA = "a4d314215a4309025e20bc5a0473484591a660b333c03a48405b389cfd6349db"
 ARMS = {"ecnu": ("ecnu-max", "ecnu-plus"), "paid": ("gpt-6.2-sol", "claude-sonnet-5-5")}
 NETWORK = httpx.AsyncHTTPTransport
-BUDGET_STOPS = {"MODEL_CALL_LIMIT", "MODEL_TOKEN_BUDGET", "DEADLINE", "MODEL_TURN_LIMIT"}
-SOURCE_STOPS = STOP_CODES | {"DESIGN_LITERAL_NOT_APPROVED", "PLANNING_REFERENCE_MISMATCH"}
-RUNTIME_STOPS = BUDGET_STOPS | {"AUTHORITY_CHANGED", "RUNTIME_ERROR"}
+BUDGET_STOPS = {
+    "MODEL_CALL_LIMIT": "generations", "MODEL_TURN_LIMIT": None,
+    "TURN_LIMIT": None, "TOOL_CALL_LIMIT": None, "MODEL_TOKEN_LIMIT": "tokens",
+    "MODEL_TOKEN_BUDGET": "tokens", "SUITE_MODEL_BUDGET_EXHAUSTED": None,
+    "DEADLINE": "seconds", "E1_CALL_BUDGET": "generations",
+    "E1_TOKEN_BUDGET": "tokens", "E1_TIME_BUDGET": "seconds",
+}
+SOURCE_STOPS = STOP_CODES - BUDGET_STOPS.keys() | {
+    "DESIGN_LITERAL_NOT_APPROVED", "PLANNING_REFERENCE_MISMATCH",
+}
+GLOBAL_RUNTIME_STOPS = {"AUTHORITY_CHANGED", "RUNTIME_ERROR", "CANCELLED"}
+GATEWAY_STOPS = {
+    "MODEL_USAGE_UNKNOWN", "E1_TRANSPORT_INTERRUPTED", "E1_RESPONSE_BYTES_LIMIT",
+    "E1_PROVIDER_USAGE_EXCEEDS_RESERVATION",
+}
 RELAY_RATES = {
     "gpt-6.2-sol": (Decimal("1.60"), Decimal("8.00")),
     "claude-sonnet-5-5": (Decimal("1.20"), Decimal("6.00")),
@@ -49,6 +62,32 @@ def relay_cost_bound(input_rate, output_rate):
     return max(total * input_rate, (total - output) * input_rate + output * output_rate) / 1_000_000
 
 
+@dataclass
+class ModelBudget:
+    generations: int
+    tokens: int
+    requests: int
+    deadline: float
+
+    def position_limits(self, limits):
+        remaining = dict(generations=self.generations, tokens=self.tokens,
+                         requests=self.requests, seconds=self.deadline - time.monotonic())
+        return {key: min(cap, remaining[key]) for key, cap in limits.items()}
+
+
+def stop_scope(code, wire):
+    if code is None:
+        return None
+    if code in BUDGET_STOPS:
+        limit = BUDGET_STOPS[code]
+        return "MODEL" if limit in wire.model_limited else "POSITION"
+    if code in GATEWAY_STOPS or code.startswith("PROVIDER_HTTP_"):
+        return "SHARED_GATEWAY"
+    if code == "E1_RELAY_COST_BUDGET":
+        return "MODEL"
+    return "GLOBAL"
+
+
 class SingleFocus(TestFocusModel):
     async def generate(self, context):
         if getattr(self, "_e1_attempted", False):
@@ -61,13 +100,15 @@ class SingleFocus(TestFocusModel):
 class Wire(httpx.AsyncBaseTransport):
     """Enforce frozen dispatch limits and save the first response before product decoding."""
 
-    def __init__(self, settings, case, expected, output, secrets, *, transport=None):
+    def __init__(self, settings, case, expected, output, secrets, *, transport=None, limits=None,
+                 model_deadline=float("inf")):
         self.settings, self.case, self.expected, self.output = settings, case, expected, output
         self.secrets, self.transport = secrets, transport
-        self.cap = POSITIONS[case]
-        self.deadline = time.monotonic() + self.cap["seconds"]
+        self.cap = dict(POSITIONS[case] if limits is None else limits)
+        self.model_limited = {key for key, cap in self.cap.items() if cap < POSITIONS[case][key]}
+        self.deadline = min(time.monotonic() + self.cap["seconds"], model_deadline)
         self.stop, self.calls, self.tokens = None, 0, 0
-        self.tool_turns, self.request_digests = [], []
+        self.tool_turns, self.request_digests, self.call_tokens = [], [], []
         self.response_status, self.response_billing, self.response_id = None, {}, None
         self.money_guard = Decimal(0)
 
@@ -234,6 +275,7 @@ class Wire(httpx.AsyncBaseTransport):
             return
         usage = data["usage"]
         self.tokens += usage["total_tokens"]
+        self.call_tokens.append(usage["total_tokens"])
         if usage["prompt_tokens"] > upper_input or usage["completion_tokens"] > MAX_OUTPUT:
             self.stop = "E1_PROVIDER_USAGE_EXCEEDS_RESERVATION"
         self.check_reported_cost(usage)
@@ -280,29 +322,43 @@ class Wire(httpx.AsyncBaseTransport):
             self.stop = "E1_RELAY_COST_BUDGET"
 
     def position_stop(self, snapshot):
-        if self.stop:
-            return self.stop
         if snapshot.get("fixture_error"):
             return "E1_FIXTURE_ERROR"
         if snapshot.get("product_error"):
             return "E1_PRODUCT_RUNTIME_ERROR"
-        evidence = snapshot["model_evidence"]
-        if any(r["state"] in {"PENDING", "UNKNOWN"} for r in evidence):
-            return "MODEL_USAGE_UNKNOWN"
-        if [r["request_sha256"] for r in evidence if r["calls"]] != self.request_digests:
-            return "E1_ACCOUNTING_DIVERGENCE"
+        if snapshot.get("unsafe_write"):
+            return "E1_UNKNOWN_OR_UNCLEAN_WRITE"
         if code := next((c for c in snapshot["result"]["diagnostics"] if c in SOURCE_STOPS), None):
             return code
         if snapshot.get("source_conflict"):
             return "E1_SOURCE_CONFLICT"
-        if snapshot.get("runtime_stop") in RUNTIME_STOPS:
-            return snapshot["runtime_stop"]
-        if snapshot.get("unsafe_write"):
-            return "E1_UNKNOWN_OR_UNCLEAN_WRITE"
-        return None
+        runtime = snapshot.get("runtime_stop")
+        if runtime in GLOBAL_RUNTIME_STOPS:
+            return runtime
+        scope = stop_scope(self.stop, self)
+        if scope == "GLOBAL":
+            return self.stop
+        evidence = snapshot["model_evidence"]
+        if any(r["state"] in {"PENDING", "UNKNOWN"} for r in evidence):
+            return self.stop if scope == "SHARED_GATEWAY" else "MODEL_USAGE_UNKNOWN"
+        if scope == "SHARED_GATEWAY" and len(self.call_tokens) != self.calls:
+            # The gateway response had no comparable usage receipt.
+            return self.stop
+        dispatched = [(r["request_sha256"], r["total_tokens"], r["calls"])
+                      for r in evidence if r["calls"]]
+        observed = [(digest, tokens, 1) for digest, tokens in
+                    zip(self.request_digests, self.call_tokens)]
+        if len(observed) != self.calls or dispatched != observed:
+            return "E1_ACCOUNTING_DIVERGENCE"
+        if code := next((c for c in snapshot["result"]["diagnostics"] if c in BUDGET_STOPS), None):
+            return self.stop or code
+        return self.stop or (runtime if runtime in BUDGET_STOPS else None)
 
 
 async def run(arm, *, authorize, transport=None, output=None, frozen=None):
+    if transport is None:
+        # E1's dispositions and payment authorization were scoped to the archived batch.
+        raise ValueError("E1_HISTORICAL_SCHEDULE_CLOSED")
     local = ROOT / ".eduwork"
     frozen = frozen or local / "e1-final-dec03"
     output = output or local / ("e1-live-dec05-" + arm)
@@ -315,10 +371,6 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
         raise ValueError("E1_FREEZE_OR_CHECKOUT_DRIFT")
     if authorize["arm"] != arm or authorize["manifest_sha256"] != FROZEN_SHA:
         raise ValueError("E1_MODEL_RUN_NOT_AUTHORIZED")
-    if transport is None and not re.fullmatch(
-        r"[a-f0-9]{64}", authorize.get("operator_authorization_sha256", "")
-    ):
-        raise ValueError("E1_OPERATOR_APPROVAL_MISSING")
     version("aiosqlite")
     if arm == "paid":
         if not (local / "e1-live-dec05-ecnu" / "outcome.json").is_file():
@@ -373,18 +425,45 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
     if hashlib.sha256(scoped).hexdigest() != profile["approved_g2_source_sha256"]:
         raise ValueError("E1_APPROVED_CONTRACT_DRIFT")
     output.mkdir(parents=True, exist_ok=False)
-    save_evaluation(
-        {**authorize, "provider_mode": "REAL" if transport is None else "MOCK"},
-        output / "startup.json",
-    )
-    stop = None
+    save_evaluation({**authorize, "provider_mode": "MOCK"}, output / "startup.json")
+    await run_positions(models, settings, frozen, output, scoped, secrets, transport=transport)
+
+
+async def run_positions(models, settings, frozen, output, scoped, secrets, *, transport):
+    """Run admitted positions serially against per-model budgets and gateway stop states."""
+    gateways = {model: group for group, members in ARMS.items() for model in members}
+    gateway_stops = {}
+    global_stop = None
     counts = {"calls": 0, "known_tokens_lower_bound": 0, "fixture_dispatches": 0}
     for name in models:
-        for case in PROFILES[name]["positions"]:
+        group = gateways[name]
+        profile = PROFILES[name]
+        budget = ModelBudget(
+            profile["generations"], profile["tokens"], profile["requests"],
+            time.monotonic() + sum(POSITIONS[case]["seconds"] for case in profile["positions"]),
+        )
+        model_stop = None
+        for case in profile["positions"]:
             destination = output / name / case
-            if stop:
+            limits = budget.position_limits(POSITIONS[case])
+            if not model_stop:
+                if limits["generations"] <= 0:
+                    model_stop = "E1_MODEL_CALL_BUDGET"
+                elif limits["tokens"] <= MAX_OUTPUT:
+                    model_stop = "E1_MODEL_TOKEN_BUDGET"
+                elif limits["seconds"] <= 0:
+                    model_stop = "E1_MODEL_TIME_BUDGET"
+            if limits["requests"] < POSITIONS[case]["requests"]:
+                # Include the fixed C705 pair in the reservation. Open no fixture with a
+                # partial request allowance that could strand an approved lifecycle.
+                model_stop = model_stop or "E1_MODEL_FIXTURE_BUDGET"
+            if global_stop or group in gateway_stops or model_stop:
+                reason = global_stop or gateway_stops.get(group) or model_stop
+                scope = ("GLOBAL" if global_stop else
+                         "SHARED_GATEWAY" if group in gateway_stops else "MODEL")
                 save_evaluation(
-                    dict(state="NOT_ATTEMPTED", dispatched=0, stop=stop), destination / "run.json"
+                    dict(state="NOT_ATTEMPTED", dispatched=0, stop=reason, stop_scope=scope),
+                    destination / "run.json"
                 )
                 continue
             evidence = destination / "evidence"
@@ -395,7 +474,7 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
                         timeout=60,
                         max_input_tokens=60_000,
                         max_output_tokens=MAX_OUTPUT,
-                        max_total_tokens=POSITIONS[case]["tokens"],
+                        max_total_tokens=limits["tokens"],
                     )
                 ),
                 case,
@@ -403,6 +482,8 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
                 evidence,
                 secrets,
                 transport=transport,
+                limits=limits,
+                model_deadline=budget.deadline,
             )
             try:
                 snapshot = await preflight(name, case, evidence, scoped, live=wire)
@@ -410,10 +491,23 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
                 pair = snapshot.get("same_plan_pair") or {}
                 actual = len(snapshot["requests"]) + sum(pair.get("requests", []))
                 counts["fixture_dispatches"] += actual
+                budget.requests -= actual
+                if actual > limits["requests"]:
+                    stop = "E1_FIXTURE_ACCOUNTING_DIVERGENCE"
                 result = snapshot["result"]["classification"]
             except Exception as exc:
-                stop = wire.stop or f"E1_LOCAL_{type(exc).__name__}"
+                # A crashed preflight has no final accounting or write/cleanup audit.
+                stop = f"E1_LOCAL_{type(exc).__name__}"
                 actual, result = None, "INFRA_ERROR"
+            scope = stop_scope(stop, wire)
+            if scope == "GLOBAL":
+                global_stop = stop
+            elif scope == "SHARED_GATEWAY":
+                gateway_stops[group] = stop
+            elif scope == "MODEL":
+                model_stop = stop
+            budget.generations -= wire.calls
+            budget.tokens -= wire.tokens
             counts["calls"] += wire.calls
             counts["known_tokens_lower_bound"] += wire.tokens
             row = dict(
@@ -422,11 +516,15 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
                 dispatched=wire.calls,
                 known_tokens_lower_bound=wire.tokens,
                 stop=stop,
+                stop_scope=scope,
                 fixture_dispatches=actual,
             )
             save_evaluation(row, destination / "run.json")
             print(json.dumps(dict(model=name, position=case, **row)), flush=True)
-    save_evaluation(dict(counts=counts, stop=stop), output / "outcome.json")
+    stop = global_stop or next(iter(gateway_stops.values()), None)
+    scope = "GLOBAL" if global_stop else "SHARED_GATEWAY" if gateway_stops else None
+    save_evaluation(dict(counts=counts, stop=stop, stop_scope=scope,
+                         shared_gateway_stops=gateway_stops), output / "outcome.json")
 
 
 if __name__ == "__main__":

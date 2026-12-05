@@ -12,7 +12,14 @@ from agenttest.onboarding import _public_metadata
 from agenttest.plan_json import bounded_json
 from agenttest.product_checks import MAX_REQUESTED_CHECKS, RequestedCheck, validate_requested_checks
 from agenttest.product_design import design_groups
-from agenttest.product_focus_wire import COMPILED_CHECKS, COMPILED_RELEASE_PROTOCOL
+from agenttest.product_focus_wire import (
+    COMPACT_CANDIDATES,
+    COMPACT_PROMPT,
+    COMPILED_CHECKS,
+    COMPILED_RELEASE_PROTOCOL,
+    compact_request,
+    expand_compact_selection,
+)
 from agenttest.product_inputs import (
     InputQuestion,
     InputRequirement,
@@ -472,6 +479,14 @@ def validate_compiled_focus(selection, context):
 class TestFocusModel(OpenAICompatiblePlanner):
     def prepare_request(self, context):
         self.proposed_question_count = None
+        if COMPACT_CANDIDATES in context:
+            from agenttest.product_schema import prune_schema_definitions
+            from agenttest.report import fingerprint
+
+            schema, public = compact_request(context)
+            prune_schema_definitions(schema)
+            return self._encode_request(schema, public, COMPACT_PROMPT,
+                                        "agenttest_focus_compact_" + fingerprint(schema)[:12])
         schema = FocusSelection.model_json_schema()
         # Presentation language is reported separately; it never gates a decode.
         properties = schema["properties"]
@@ -585,6 +600,8 @@ class TestFocusModel(OpenAICompatiblePlanner):
     def _decode_output(self, content, context):
         self.proposed_question_count = None
         wire = bounded_json(content, self._settings.max_response_bytes)
+        if COMPACT_CANDIDATES in context:
+            wire = expand_compact_selection(wire, context)
         keys = {"interpretation", "scope", "blocked_operations"}
         if 'request_atoms' in context:
             keys.add('requirement_map')
@@ -823,6 +840,60 @@ def prepare_compiled_focus(project, context, policies):
         row.model_dump(mode="json", exclude_none=True) for row in result.mappings])
 
 
+def prepare_compact_focus(project, context, operations, policies):
+    """Offer a smaller wire shape only when all omitted choices are already constrained."""
+    if any(context.get(key) for key in ("previous_requests", "previous_result", "previous_error",
+                                       "project_notes", "boundary_links")):
+        return None
+    owned = set(context.get("trusted_scope_clauses", ()))
+    sources = [atom for atom in context["request_atoms"] if atom["source_id"] not in owned]
+    if len(sources) != 1:
+        return None
+    atom, = sources
+    if compact_release := context.get(COMPILED_CHECKS):
+        actions = compact_release["actions"]
+    else:
+        if len(context["approved_ids"]) != 1 or owned:
+            return None
+        operation, = context["approved_ids"]
+        if not closed_public_read(project, context, atom, operations[operation], policies):
+            return None
+        actions = [(operation, None)]
+    return dict(source=atom["source_id"], actions={f"a{number}": dict(operation_id=op, role=role)
+                for number, (op, role) in enumerate(dict.fromkeys(actions), 1)})
+
+
+def closed_public_read(project, context, atom, operation, policies):
+    """A named, input-free anonymous read with exactly one reviewed policy."""
+    from agenttest.discovery import trusted
+
+    op = operation.operation_id
+    if (operation.method != "GET" or any(operation.security) or operation.parameters
+            or operation.request_body or context["focus_ready_operations"] != [op]
+            or any(context.get(key) for key in (
+                "input_fields", "unavailable_operations", "managed_authentication",
+                "pending_checks", "resource_dependencies", "execution_prerequisites"))
+            or any(atom[key] for key in ("future", "constraint", "ordered", "same_resource"))
+            or not context.get("closed_approved_scope")):
+        return False
+    source = context["approved_scope_sources"].get(atom["source_id"])
+    if source != dict(operations=[op], ambiguous=False, approved_alias=True):
+        return False
+    scoped = [policy for policy in policies.values() if policy.operation_id == op]
+    if len(scoped) != 1:
+        return False
+    policy, = scoped
+    if (not trusted(policy) or policy.negative or tuple(policy.roles) != (None,)
+            or policy.binding_rules or policy.prerequisite_policy_ids):
+        return False
+    # A capability label can be qualified by a service name, but executable clauses, role
+    # modifiers and explicit data stay on the original protocol. The model sees the full text.
+    subject = r"(?:[\u4e00-\u9fff]{2,12}(?:服务|系统)的)?"
+    return any(re.fullmatch(r"(?:检查|查看|读取)\s*" + subject + re.escape(alias), atom["text"])
+               for goal in project.catalog.goals if goal.policy_id == policy.id
+               for alias in goal.scope_aliases)
+
+
 async def select_focus(project, model, task_context, *, environ, notes="", timeout=91,
                        inventory=None, available_identity_aliases=None, order_feedback=None,
                        focus_record=None):
@@ -937,6 +1008,12 @@ async def select_focus(project, model, task_context, *, environ, notes="", timeo
         context['boundary_links'] = links
     compilation = (prepare_compiled_focus(project, context, policies)
                    if protocol == COMPILED_RELEASE_PROTOCOL else None)
+    if task_context.get("compact_focus"):
+        proof = prepare_compact_focus(project, context, operations, policies)
+        if proof is not None:
+            context[COMPACT_CANDIDATES] = proof
+            if focus_record is not None:
+                focus_record["focus_wire"] = "compact_candidates_v1"
     _public_metadata(context)
     vault = CredentialVault(project.target, environ)
     try:

@@ -19,6 +19,7 @@ from agenttest.generic_intake import GenericSetup, analyze_contract
 from agenttest.policies import PolicyRegistry, RegisteredPolicy
 from agenttest.product_checks import check_index
 from agenttest.product_focus import TestFocusModel as FocusModel
+from agenttest.product_focus_wire import COMPACT_SWITCH
 from agenttest.project_intake import IntakeInput
 from agenttest.request_validation import request_schemas
 
@@ -133,7 +134,8 @@ def no_business(monkeypatch):
 
 async def run_task(tmp_path, built, setup, *, enabled, task=CLOSED, projection=False,
                    change_reply=None, invalid=False, missing=None, autonomy=False,
-                   wait_review=False, follow_up=None, no_transport=None, monkeypatch=None):
+                   wait_review=False, follow_up=None, no_transport=None, monkeypatch=None,
+                   compact=False):
     focus_requests, design_requests, proposals, agent_requests = [], [], [], []
 
     def design(request):
@@ -182,6 +184,8 @@ async def run_task(tmp_path, built, setup, *, enabled, task=CLOSED, projection=F
         baseline_id = svc.project(saved["id"]).identity()
         if enabled:
             svc.environ[FLAG] = saved["id"]
+        if compact:
+            svc.environ[COMPACT_SWITCH] = saved["id"]
         snapshot = svc.project(saved["id"])
         assert snapshot.identity() == baseline_id
 
@@ -191,7 +195,15 @@ async def run_task(tmp_path, built, setup, *, enabled, task=CLOSED, projection=F
             focus_requests.append((len(request.content), body, public))
             if invalid:
                 return response({})
-            wire = scope_reply(public, check_index(snapshot))
+            if "candidates" in public:
+                schema = model_schema(body)
+                source, = schema["required"]
+                fields = schema["properties"][source]["anyOf"][0]["properties"]
+                selected = [ref for ref, action in public["candidates"].items()
+                            if ROLE.get(action["operation_id"]) == action["role"]]
+                wire = {source: {key: selected if key == "actions" else [] for key in fields}}
+            else:
+                wire = scope_reply(public, check_index(snapshot))
             if change_reply:
                 change_reply(wire)
             proposals.append(deepcopy(wire))
@@ -214,6 +226,7 @@ async def run_task(tmp_path, built, setup, *, enabled, task=CLOSED, projection=F
         context = svc.db.context(row["id"], "operator")
         expected_protocol = "compiled_release_v1" if enabled else None
         assert context.get("focus_check_protocol") == expected_protocol
+        assert bool(context.get("compact_focus")) is compact
         if wait_review:
             assert row["status"] == "WAITING_REVIEW"
             if enabled:
@@ -320,9 +333,10 @@ async def test_task_entry_falls_back_before_model(tmp_path, observatory_project,
         case, FROZEN_VALID_CASES.get(case, {}).get("text"))
     summary, calls, _, design, _ = await run_task(tmp_path, observatory_project,
         setup_for(observatory_project), enabled=True, projection=True, task=task, invalid=True,
-        no_transport=no_business)
+        no_transport=no_business, compact=True)
     assert calls and not design
-    assert all("focus_check_protocol" not in public for _, _, public in calls)
+    assert all("focus_check_protocol" not in public and "candidates" not in public
+               for _, _, public in calls)
     assert "requested_checks" not in summary
     receipt = summary["design_records"][0]["check_compilation"]
     assert receipt["status"] == "FALLBACK"
@@ -332,7 +346,7 @@ async def test_task_entry_falls_back_before_model(tmp_path, observatory_project,
 @pytest.mark.asyncio
 async def test_missing_identity_stops_before_task(tmp_path, observatory_project, no_business):
     await run_task(tmp_path, observatory_project, setup_for(observatory_project),
-        enabled=True, projection=True, missing="curator", no_transport=no_business)
+        enabled=True, compact=True, projection=True, missing="curator", no_transport=no_business)
 
 
 @pytest.mark.asyncio
@@ -340,7 +354,8 @@ async def test_task_entry_refuses_authority_conflict(tmp_path, observatory_proje
     denied = replace(observatory_project, target=observatory_project.target.model_copy(
         update={"allow_mutations": False}))
     summary, calls, _, design, _ = await run_task(tmp_path, denied,
-        setup_for(observatory_project), enabled=True, projection=True, no_transport=no_business)
+        setup_for(observatory_project), enabled=True, compact=True, projection=True,
+        no_transport=no_business)
     assert not calls and not design and "requested_checks" not in summary
     focus = summary["design_records"][0]
     assert focus["diagnostic"]["code"] == "FOCUS_COMPILED_AUTHORITY_CONFLICT"
@@ -404,6 +419,88 @@ async def test_generic_intake_without_project_projection(tmp_path, no_business):
     assert len(calls) == len(design) == 1
     assert summary["design_records"][0]["check_compilation"]["status"] == "APPLIED"
     assert len(summary["requested_checks"]) == len(check_index(built))
+
+
+@pytest.mark.asyncio
+@requires_deep_agents
+async def test_compact_release_matches_compiled_focus(tmp_path, observatory_project, monkeypatch,
+                                                      no_business, record_property):
+    trials = []
+    for compact in (False, True):
+        with monkeypatch.context() as patch:
+            trials.append(await run_task(tmp_path / str(compact), observatory_project,
+                setup_for(observatory_project), enabled=True, projection=True, autonomy=True,
+                no_transport=no_business, monkeypatch=patch, compact=compact))
+    baseline, candidate = trials
+    old, new = baseline[0], candidate[0]
+    assert new["design_records"][0]["focus_wire"] == "compact_candidates_v1"
+    assert new["design_records"][0]["check_compilation"]["status"] == "APPLIED"
+    assert {k: v for k, v in new["focus"].items() if k != "interpretation"} == {
+        k: v for k, v in old["focus"].items() if k != "interpretation"}
+    for field in ("planning_ir", "coverage", "requested_checks", "requirement_ledger"):
+        assert new[field] == old[field], field
+    assert baseline[3] and baseline[3] == candidate[3]
+    assert candidate[4]
+    assert [r["payload"]["tools"] for r in baseline[4]] == [
+        r["payload"]["tools"] for r in candidate[4]]
+    sizes = []
+    for _, [(size, body, _)], [wire], _, _ in trials:
+        schema_bytes = len(json.dumps(model_schema(body), ensure_ascii=False,
+                                      separators=(",", ":")).encode())
+        sizes.append((size, schema_bytes, wire))
+    assert sizes[1][0] < sizes[0][0] and sizes[1][1] < sizes[0][1]
+    record_property("focus_request_and_schema_bytes", [row[:2] for row in sizes])
+    record_property("compact_required_fields", list(sizes[1][2]["request_1"]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "code"), [
+    ("missing_source", "FOCUS_CANDIDATE_SOURCE_INVALID"),
+    ("invented_role", "FOCUS_CANDIDATE_ACTION_INVALID"),
+    ("missing_operation", "FOCUS_COMPILED_SCOPE_CONFLICT"),
+    ("invented_relationship", "FOCUS_CANDIDATE_SHAPE_INVALID"),
+    ("quote_override", "FOCUS_CANDIDATE_SHAPE_INVALID"),
+])
+async def test_compact_release_rejects_scope_and_source_changes(
+        tmp_path, observatory_project, no_business, change, code):
+    def contradict(wire):
+        if "scope" in wire:
+            wire.clear()
+            return
+        clause = wire["request_1"]
+        if change == "missing_source":
+            wire["request_2"] = wire.pop("request_1")
+        elif change == "invented_role":
+            clause["actions"][0] = "queryReadings/auditor"
+        elif change == "missing_operation":
+            clause["actions"].pop()
+        elif change == "invented_relationship":
+            clause["same_resource"] = [dict(producer="readPulse", consumer="readLedger")]
+        else:
+            clause["source_quote"] = "改写原文"
+
+    summary, calls, _, design, _ = await run_task(tmp_path, observatory_project,
+        setup_for(observatory_project), enabled=True, compact=True, projection=True,
+        change_reply=contradict, no_transport=no_business)
+    assert calls and not design and "focus" not in summary
+    assert summary["design_records"][0]["diagnostic"]["code"] == code
+
+
+@pytest.mark.asyncio
+async def test_compact_abstention_passes_to_original_model_protocol(
+        tmp_path, observatory_project, no_business):
+    def abstain(wire):
+        if "request_1" in wire:
+            wire["request_1"] = None
+
+    summary, calls, _, _, _ = await run_task(tmp_path, observatory_project,
+        setup_for(observatory_project), enabled=True, compact=True, projection=True,
+        change_reply=abstain, no_transport=no_business)
+    assert len(calls) == 2
+    assert "candidates" in calls[0][2]
+    assert calls[1][2]["focus_check_protocol"] == "compiled_release_v1"
+    assert summary["design_records"][0]["reason"] == "FOCUS_CANDIDATE_NEEDS_FULL_FOCUS"
+    assert summary["design_records"][1]["check_compilation"]["status"] == "APPLIED"
 
 
 @pytest.mark.asyncio

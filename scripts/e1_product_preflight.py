@@ -43,6 +43,7 @@ from agenttest.instance_design import literal_slots
 from agenttest.llm_planner import ModelSettings
 from agenttest.product_design import TestDesignModel
 from agenttest.product_focus import TestFocusModel
+from agenttest.product_focus_wire import COMPACT_CANDIDATES, COMPACT_SWITCH
 from agenttest.project_intake import IntakeInput
 from agenttest.report import ReportStore, fingerprint
 from agenttest.safety import StrictModel
@@ -235,6 +236,14 @@ def reply(content):
 
 class Focus(TestFocusModel):
     async def generate(self, context):
+        if proof := context.get(COMPACT_CANDIDATES):
+            (reference,) = proof["actions"]
+            clause = dict(actions=[reference])
+            if context["response_expectations"]:
+                clause["response_checks"] = []
+            self._transport = httpx.MockTransport(
+                lambda _: reply(json.dumps({proof["source"]: clause})))
+            return await super().generate(context)
         original = (
             {**context, "user_task": TEXT["C704"]}
             if context["user_task"] == LIFECYCLE_REQUEST
@@ -397,8 +406,9 @@ async def fixed_pair(project, scenario, case, output):
     return dict(pair=pair, requests=counts, run_ids=[r.run_id for r in reports])
 
 
-async def preflight(name, case_id, data, scoped, *, live=None):
+async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=False):
     limits = dict(POSITIONS[case_id])
+    dispatch_limits = live.cap if live else limits
     real = live is not None and live.transport is None
     source = "real" if real else "fake"
     target = Target(case_id == "C705", limits["requests"] - (2 if case_id == "C705" else 0))
@@ -444,7 +454,7 @@ async def preflight(name, case_id, data, scoped, *, live=None):
         ),
     )
     if live:
-        service.dev_max_seconds = limits["seconds"]
+        service.dev_max_seconds = dispatch_limits["seconds"]
     get_project, original_agent, validate = (
         service.project,
         product_agent.run_agent,
@@ -457,11 +467,11 @@ async def preflight(name, case_id, data, scoped, *, live=None):
         budget = original.budget.model_copy(
             update=dict(
                 loop_engine="DEEP_AGENTS",
-                suite_max_model_calls=limits["generations"],
-                suite_max_total_tokens=limits["tokens"],
+                suite_max_model_calls=dispatch_limits["generations"],
+                suite_max_total_tokens=dispatch_limits["tokens"],
                 max_input_tokens=60_000,
                 max_output_tokens=MAX_OUTPUT,
-                max_total_tokens=limits["tokens"],
+                max_total_tokens=dispatch_limits["tokens"],
             )
         )
         return replace(project, registration=original.model_copy(update={"budget": budget}))
@@ -502,6 +512,8 @@ async def preflight(name, case_id, data, scoped, *, live=None):
         service.project = budget_project
         payload = materials(case_id, scoped)
         saved = service.intake.save(payload, OWNER)
+        if compact_focus:
+            service.environ[COMPACT_SWITCH] = saved["id"]
         project = service.project(saved["id"])
         ids = fixture_ids(project, case_id)
         if case_id == "C701":
@@ -615,14 +627,16 @@ async def preflight(name, case_id, data, scoped, *, live=None):
             and {c["id"] for t in turns for c in t["calls"] if c["name"] == "get_test_scope"}
             & {receipt for t in turns for receipt in t["receipt_ids"]}
         )
-        if (
-            case_id == "C705"
-            and result.plan_valid
-            and (live is None or live.position_stop(snapshot) is None)
+        if case_id == "C705" and result.plan_valid and (
+            live is None or (live.remaining_seconds() and live.position_stop(snapshot) in {
+                None, "MODEL_CALL_LIMIT", "MODEL_TURN_LIMIT", "TURN_LIMIT", "TOOL_CALL_LIMIT",
+                "MODEL_TOKEN_BUDGET", "MODEL_TOKEN_LIMIT", "SUITE_MODEL_BUDGET_EXHAUSTED",
+            })
         ):
-            snapshot["same_plan_pair"] = await fixed_pair(
-                project, scenarios[result.plan_sha256], case, data / "pair"
-            )
+            async with asyncio.timeout(live.remaining_seconds() if live else None):
+                snapshot["same_plan_pair"] = await fixed_pair(
+                    project, scenarios[result.plan_sha256], case, data / "pair"
+                )
         freeze.verify()
         suite = freeze.suite
         results = dict(

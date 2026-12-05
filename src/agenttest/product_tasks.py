@@ -145,6 +145,8 @@ def restore_design(snapshot):
 # value or leaks a credential. Asking the model again would invite it to guess the approved
 # value, which is exactly what the authority guards forbid.
 NON_REPAIRABLE_FOCUS = frozenset({
+    "FOCUS_CANDIDATE_SOURCE_INVALID",
+    "FOCUS_CANDIDATE_ACTION_INVALID",
     "FOCUS_CHECK_PROTOCOL_UNSUPPORTED",
     "FOCUS_COMPILED_AUTHORITY_CONFLICT",
     "FOCUS_COMPILED_CHECKS_CONFLICT",
@@ -626,6 +628,10 @@ class ProductTasks:
                 # Pin the planning protocol to this task. Existing approved assets and project
                 # authority retain their original bindings when the deployment switch changes.
                 task_context["focus_check_protocol"] = COMPILED_RELEASE_PROTOCOL
+            from agenttest.product_focus_wire import COMPACT_SWITCH
+
+            if svc.environ.get(COMPACT_SWITCH) == project.registration.id:
+                task_context["compact_focus"] = True
             from agenttest.product_design_compiler import PROTOCOL, SWITCH
 
             if svc.environ.get(SWITCH) == project.registration.id:
