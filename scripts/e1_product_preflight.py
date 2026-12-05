@@ -36,6 +36,7 @@ from agenttest.eval_v2.models import Labels, Rubric
 from agenttest.eval_v2.product import audit_product_position, project_evidence
 from agenttest.eval_v2.scoring import capture_plan, summarize
 from agenttest.evaluation import save_evaluation
+from agenttest.execution_budget import ExecutionBudget
 from agenttest.executor import Executor
 from agenttest.generic_intake import GenericSetup
 from agenttest.human_review import ReviewDecision
@@ -409,6 +410,7 @@ async def fixed_pair(project, scenario, case, output):
 async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=False):
     limits = dict(POSITIONS[case_id])
     dispatch_limits = live.cap if live else limits
+    product_recovery = live is not None and live.product_recovery
     real = live is not None and live.transport is None
     source = "real" if real else "fake"
     target = Target(case_id == "C705", limits["requests"] - (2 if case_id == "C705" else 0))
@@ -469,11 +471,23 @@ async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=Fal
                 loop_engine="DEEP_AGENTS",
                 suite_max_model_calls=dispatch_limits["generations"],
                 suite_max_total_tokens=dispatch_limits["tokens"],
-                max_input_tokens=60_000,
-                max_output_tokens=MAX_OUTPUT,
+                max_input_tokens=settings.max_input_tokens,
+                max_output_tokens=settings.max_output_tokens,
                 max_total_tokens=dispatch_limits["tokens"],
             )
         )
+        if product_recovery:
+            cap, tokens, seconds = (dispatch_limits[key]
+                                    for key in ("generations", "tokens", "seconds"))
+            execution = ExecutionBudget(
+                model_calls=cap, model_calls_ceiling=cap,
+                total_tokens=tokens, total_tokens_ceiling=tokens,
+                seconds=seconds, seconds_ceiling=seconds,
+                agent_turns=cap, agent_turns_ceiling=cap,
+                agent_tool_calls=2 * cap, agent_tool_calls_ceiling=2 * cap,
+                no_progress_limit=3,
+            )
+            budget = budget.model_copy(update=dict(execution=execution))
         return replace(project, registration=original.model_copy(update={"budget": budget}))
 
     async def agent(scope, tasks, configured, **kwargs):
@@ -512,7 +526,7 @@ async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=Fal
         service.project = budget_project
         payload = materials(case_id, scoped)
         saved = service.intake.save(payload, OWNER)
-        if compact_focus:
+        if compact_focus or (product_recovery and case_id == "C701"):
             service.environ[COMPACT_SWITCH] = saved["id"]
         project = service.project(saved["id"])
         ids = fixture_ids(project, case_id)
@@ -550,10 +564,13 @@ async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=Fal
             case = next(c for c in frozen_drafts(ids, 1).cases if c.case_id == case_id)
         freeze = Freeze(
             ROOT,
-            ProductDrafts(dataset_version="e1-development-20261203", cases=[case]),
+            ProductDrafts(
+                dataset_version=live.dataset_version if live else "e1-development-20261203",
+                cases=[case],
+            ),
             dict(
                 position=case_id,
-                caps=limits,
+                caps=dispatch_limits if product_recovery else limits,
                 model_label=name,
                 protocol=profile["protocol"],
                 approved_intake_sha256=fingerprint(payload.model_dump(mode="json")),
@@ -563,8 +580,8 @@ async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=Fal
             ),
             LiveDevelopmentConfig(
                 max_http_requests=limits["requests"],
-                max_calls=limits["generations"],
-                max_total_tokens=limits["tokens"],
+                max_calls=dispatch_limits["generations"],
+                max_total_tokens=dispatch_limits["tokens"],
             )
             if real
             else ProductEvalConfig(max_cases_attempted=1, max_http_requests=limits["requests"]),

@@ -15,9 +15,10 @@ def test_default_per_call_ceiling_is_thirty_seconds():
 def test_operator_can_set_a_bounded_ceiling():
     assert ModelSettings.from_environment(dict(ENV, AGENTTEST_MODEL_TIMEOUT="45")).timeout == 45.0
     assert ModelSettings.from_environment(dict(ENV, AGENTTEST_MODEL_TIMEOUT="120")).timeout == 120.0
+    assert ModelSettings.from_environment(dict(ENV, AGENTTEST_MODEL_TIMEOUT="180")).timeout == 180.0
 
 
-@pytest.mark.parametrize("raw", ["0", "-1", "121", "1e9", "abc", " 45 s"])
+@pytest.mark.parametrize("raw", ["0", "-1", "181", "1e9", "abc", " 45 s"])
 def test_out_of_range_or_unparseable_ceiling_is_refused(raw):
     with pytest.raises(ValueError):
         ModelSettings.from_environment(dict(ENV, AGENTTEST_MODEL_TIMEOUT=raw))

@@ -408,7 +408,7 @@ def disposition_bundle(review, approval):
                 method=method,
                 evidence=evidence,
                 proposal_sha256=approval["proposal_sha256"],
-                scope=REVIEW_SCOPE,
+                scope=review["scope"],
                 tokens_reconciled=False,
             )
             records.append(dict(**record, record_sha256=fingerprint(record)))

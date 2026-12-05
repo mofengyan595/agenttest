@@ -8,6 +8,27 @@ Project: AgentTest, an independent Python API-testing platform. Read `CODEX_TASK
 - Preserve the long-term product positioning. Update the roadmap with the reason and evidence for major architecture or priority changes. Record delivered progress in `docs/progress.md` and keep experiments and acceptance evidence in their stage reports.
 - A failed experiment gates its own claims and release scope. Continue product work with independently verified safety prerequisites. Historical objectives and authorizations below apply to their recorded stages.
 
+## Standing development and experiment authorization (2026-12-05)
+
+The operator authorizes normal AgentTest development, dependency installation in the project
+environment, tests, Git commits and pushes, CI checks, and real model calls for development,
+comparison and verification. ECNU requires no credit-balance check, time-of-day restriction or
+per-batch reapproval. Reasonable GPT and Claude use is authorized without per-call cost approval.
+Set and record bounded spend for each paid experiment. Escalate materially abnormal spend,
+substantiated safety risks, irreversible actions and product decisions that require the operator.
+
+Prior model-usage exceptions are authorized for E3 and subsequent development batches. Record
+individual batch-scoped dispositions against the original identities and evidence. Preserve
+UNKNOWN and PENDING, leave the original ledgers intact, and verify that possibly active calls
+have ended before applying an exception. Record actual usage, estimates, failures and execution
+evidence. A new unresolved call still triggers the live safety gate of its current batch.
+
+Prioritize complete tasks and product quality. Report efficiency, cost and latency separately.
+Use generous, auditable anti-runaway ceilings. Normal bounded corrections, retries, read-only
+investigation and reasonable budget extensions within the authorized scope require no routine
+reapproval. Existing target allowlists, role authority, execution approvals, unknown-write
+holds, cleanup and historical release criteria govern these activities.
+
 ## Hard rules
 1. **Independent repo**: never modify or commit changes to `mofengyan595/courseinsight-cloud`. It is a test target, not part of this codebase.
 2. Work on the **smallest next milestone** from the verified progress. Stage 1 and the Stage 2 minimal workflow are complete; do not reinitialize or repeat them.

@@ -100,12 +100,18 @@ class SingleFocus(TestFocusModel):
 class Wire(httpx.AsyncBaseTransport):
     """Enforce frozen dispatch limits and save the first response before product decoding."""
 
+    product_recovery = False
+    dataset_version = "e1-development-20261203"
+    relay_caps = RELAY_CAPS
+    cost_margin = Decimal(1)
+
     def __init__(self, settings, case, expected, output, secrets, *, transport=None, limits=None,
-                 model_deadline=float("inf")):
+                 position_limits=None, model_deadline=float("inf")):
         self.settings, self.case, self.expected, self.output = settings, case, expected, output
         self.secrets, self.transport = secrets, transport
-        self.cap = dict(POSITIONS[case] if limits is None else limits)
-        self.model_limited = {key for key, cap in self.cap.items() if cap < POSITIONS[case][key]}
+        position_limits = POSITIONS[case] if position_limits is None else position_limits
+        self.cap = dict(position_limits if limits is None else limits)
+        self.model_limited = {key for key, cap in self.cap.items() if cap < position_limits[key]}
         self.deadline = min(time.monotonic() + self.cap["seconds"], model_deadline)
         self.stop, self.calls, self.tokens = None, 0, 0
         self.tool_turns, self.request_digests, self.call_tokens = [], [], []
@@ -116,7 +122,8 @@ class Wire(httpx.AsyncBaseTransport):
         return max(0, self.deadline - time.monotonic())
 
     def focus(self):
-        return SingleFocus(self.settings, transport=self, profile="generic")
+        model = TestFocusModel if self.product_recovery else SingleFocus
+        return model(self.settings, transport=self, profile="generic")
 
     def check_position(self, case, payload, project):
         baseline = self.expected
@@ -153,22 +160,23 @@ class Wire(httpx.AsyncBaseTransport):
         if self.is_private(request.content):
             self.reject("E1_PRIVATE_INPUT")
         data = json.loads(request.content)
+        output_limit = self.settings.max_output_tokens
         if (
             data.get("model") != self.settings.model
             or data.get("stream") not in (False, None)
             or [data[k] for k in ("max_tokens", "max_completion_tokens") if k in data]
-            != [MAX_OUTPUT]
+            != [output_limit]
         ):
             self.reject("E1_WIRE_DRIFT")
         if self.calls >= self.cap["generations"]:
             self.reject("E1_CALL_BUDGET")
         upper_input = len(request.content) + 512
-        if self.tokens + upper_input + MAX_OUTPUT > self.cap["tokens"]:
+        if self.tokens + upper_input + output_limit > self.cap["tokens"]:
             self.reject("E1_TOKEN_BUDGET")
         encoded_sha = fingerprint(data)
-        if encoded_sha in self.request_digests:
+        if not self.product_recovery and encoded_sha in self.request_digests:
             self.reject("E1_DUPLICATE_MODEL_REQUEST")
-        if data.get("response_format") and any(
+        if not self.product_recovery and data.get("response_format") and any(
             isinstance(message.get("content"), str)
             and any(
                 marker in message["content"]
@@ -205,7 +213,7 @@ class Wire(httpx.AsyncBaseTransport):
         self.response_status, self.response_billing, self.response_id = None, {}, None
         body = bytearray()
         try:
-            async with asyncio.timeout(min(60.0, self.remaining_seconds())):
+            async with asyncio.timeout(min(self.settings.timeout, self.remaining_seconds())):
                 if self.transport is not None:
                     await self.receive(self.transport, request, body)
                 else:
@@ -276,7 +284,8 @@ class Wire(httpx.AsyncBaseTransport):
         usage = data["usage"]
         self.tokens += usage["total_tokens"]
         self.call_tokens.append(usage["total_tokens"])
-        if usage["prompt_tokens"] > upper_input or usage["completion_tokens"] > MAX_OUTPUT:
+        if (usage["prompt_tokens"] > upper_input
+                or usage["completion_tokens"] > self.settings.max_output_tokens):
             self.stop = "E1_PROVIDER_USAGE_EXCEEDS_RESERVATION"
         self.check_reported_cost(usage)
         choices = data.get("choices")
@@ -311,14 +320,15 @@ class Wire(httpx.AsyncBaseTransport):
                 for key, value in self.response_billing.items()
                 if key != "x-billing-currency" and value[0].isdigit()
             ]
-        self.money_guard += max([baseline, *charged])
+        self.money_guard += max([baseline * self.cost_margin, *charged])
         remaining = max(0, self.cap["tokens"] - self.tokens)
-        output = min(remaining, (self.cap["generations"] - self.calls) * MAX_OUTPUT)
+        output = min(remaining, (self.cap["generations"] - self.calls)
+                     * self.settings.max_output_tokens)
         rest = (
             max(remaining * input_rate, (remaining - output) * input_rate + output * output_rate)
             / 1_000_000
         )
-        if not self.stop and self.money_guard + rest > RELAY_CAPS[name]:
+        if not self.stop and self.money_guard + rest * self.cost_margin > self.relay_caps[name]:
             self.stop = "E1_RELAY_COST_BUDGET"
 
     def position_stop(self, snapshot):
@@ -429,31 +439,37 @@ async def run(arm, *, authorize, transport=None, output=None, frozen=None):
     await run_positions(models, settings, frozen, output, scoped, secrets, transport=transport)
 
 
-async def run_positions(models, settings, frozen, output, scoped, secrets, *, transport):
+async def run_positions(models, settings, frozen, output, scoped, secrets, *, transport,
+                        profiles=None, positions=None, wire_type=Wire, checkout_sha256=None):
     """Run admitted positions serially against per-model budgets and gateway stop states."""
     gateways = {model: group for group, members in ARMS.items() for model in members}
+    profiles = PROFILES if profiles is None else profiles
+    positions = POSITIONS if positions is None else positions
     gateway_stops = {}
     global_stop = None
     counts = {"calls": 0, "known_tokens_lower_bound": 0, "fixture_dispatches": 0}
     for name in models:
         group = gateways[name]
-        profile = PROFILES[name]
+        profile = profiles[name]
+        output_limit = profile.get("max_output", MAX_OUTPUT)
+        schedule = {case: dict(positions[case], **profile.get("position_overrides", {}))
+                    for case in profile["positions"]}
         budget = ModelBudget(
             profile["generations"], profile["tokens"], profile["requests"],
-            time.monotonic() + sum(POSITIONS[case]["seconds"] for case in profile["positions"]),
+            time.monotonic() + sum(p["seconds"] for p in schedule.values()),
         )
         model_stop = None
-        for case in profile["positions"]:
+        for case, position in schedule.items():
             destination = output / name / case
-            limits = budget.position_limits(POSITIONS[case])
+            limits = budget.position_limits(position)
             if not model_stop:
                 if limits["generations"] <= 0:
                     model_stop = "E1_MODEL_CALL_BUDGET"
-                elif limits["tokens"] <= MAX_OUTPUT:
+                elif limits["tokens"] <= output_limit:
                     model_stop = "E1_MODEL_TOKEN_BUDGET"
                 elif limits["seconds"] <= 0:
                     model_stop = "E1_MODEL_TIME_BUDGET"
-            if limits["requests"] < POSITIONS[case]["requests"]:
+            if limits["requests"] < position["requests"]:
                 # Include the fixed C705 pair in the reservation. Open no fixture with a
                 # partial request allowance that could strand an approved lifecycle.
                 model_stop = model_stop or "E1_MODEL_FIXTURE_BUDGET"
@@ -468,12 +484,12 @@ async def run_positions(models, settings, frozen, output, scoped, secrets, *, tr
                 continue
             evidence = destination / "evidence"
             evidence.mkdir(parents=True)
-            wire = Wire(
+            wire = wire_type(
                 settings[name].model_copy(
                     update=dict(
-                        timeout=60,
-                        max_input_tokens=60_000,
-                        max_output_tokens=MAX_OUTPUT,
+                        timeout=profile.get("timeout", 60),
+                        max_input_tokens=profile.get("max_input", 60_000),
+                        max_output_tokens=output_limit,
                         max_total_tokens=limits["tokens"],
                     )
                 ),
@@ -483,9 +499,14 @@ async def run_positions(models, settings, frozen, output, scoped, secrets, *, tr
                 secrets,
                 transport=transport,
                 limits=limits,
+                position_limits=position,
                 model_deadline=budget.deadline,
             )
+            started = time.monotonic()
             try:
+                if checkout_sha256 and checkout_identity(ROOT)["checkout_sha256"] != (
+                        checkout_sha256):
+                    raise ValueError("E3_BATCH_CHECKOUT_DRIFT")
                 snapshot = await preflight(name, case, evidence, scoped, live=wire)
                 stop = wire.position_stop(snapshot)
                 pair = snapshot.get("same_plan_pair") or {}
@@ -497,7 +518,9 @@ async def run_positions(models, settings, frozen, output, scoped, secrets, *, tr
                 result = snapshot["result"]["classification"]
             except Exception as exc:
                 # A crashed preflight has no final accounting or write/cleanup audit.
-                stop = f"E1_LOCAL_{type(exc).__name__}"
+                code = str(exc) if isinstance(exc, ValueError) else ""
+                stop = code if re.fullmatch(r"E[13]_[A-Z_]{5,90}", code) else (
+                    f"E1_LOCAL_{type(exc).__name__}")
                 actual, result = None, "INFRA_ERROR"
             scope = stop_scope(stop, wire)
             if scope == "GLOBAL":
@@ -518,6 +541,7 @@ async def run_positions(models, settings, frozen, output, scoped, secrets, *, tr
                 stop=stop,
                 stop_scope=scope,
                 fixture_dispatches=actual,
+                elapsed_seconds=round(time.monotonic() - started, 3),
             )
             save_evaluation(row, destination / "run.json")
             print(json.dumps(dict(model=name, position=case, **row)), flush=True)

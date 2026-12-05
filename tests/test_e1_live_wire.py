@@ -86,6 +86,32 @@ async def test_historical_live_authorization_cannot_be_reused(live):
         await live.run("ecnu", authorize={})
 
 
+@pytest.mark.asyncio
+async def test_e3_wire_uses_larger_envelope_and_allows_product_correction(live, tmp_path):
+    from scripts.e3_live import E3Wire, profiles
+
+    profile = profiles()["ecnu-max"]
+    assert (profile["generations"], profile["tokens"], profile["timeout"]) == (60, 1_000_000, 180)
+    settings = ModelSettings(model="ecnu-max", base_url="https://offline.invalid/v1",
+        api_key="mock-key", timeout=profile["timeout"], max_output_tokens=profile["max_output"])
+
+    def respond(_):
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 10,
+            "completion_tokens": 5000, "total_tokens": 5010}, "choices": []})
+
+    wire = E3Wire(settings, "C704", None, tmp_path, (b"mock-key",),
+                  transport=httpx.MockTransport(respond))
+    request = httpx.Request("POST", "https://offline.invalid/v1/chat/completions",
+        headers={"Authorization": "Bearer mock-key"}, json=dict(model="ecnu-max", max_tokens=8192,
+            response_format={"type": "json_schema"},
+            messages=[dict(role="user", content='{"instance_feedback":{}}')]))
+    await wire.handle_async_request(request)
+    await wire.handle_async_request(request)
+    assert wire.call_tokens == [5010, 5010]
+    assert wire.stop is None
+    assert type(wire.focus()) is live.TestFocusModel
+
+
 def test_reported_dollar_charge_reserves_remaining_cost(live, tmp_path):
     wire, _ = wire_example(live, tmp_path, lambda _: None)
     wire.settings = wire.settings.model_copy(update={"model": "gpt-6.2-sol"})

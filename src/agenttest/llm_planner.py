@@ -102,6 +102,9 @@ async def provider_error_diagnostic(response, stats, *, started: float):
     return None
 
 
+MAX_MODEL_TIMEOUT = 180
+
+
 def model_timeout(raw: str | None, default: float = 30.0) -> float:
     """Operator-set per-call ceiling, still bounded by the validated settings field."""
     if raw is None or raw == "":
@@ -110,8 +113,9 @@ def model_timeout(raw: str | None, default: float = 30.0) -> float:
         value = float(raw)
     except (TypeError, ValueError):
         raise ValueError("AGENTTEST_MODEL_TIMEOUT must be a number of seconds") from None
-    if not 0 < value <= 120:
-        raise ValueError("AGENTTEST_MODEL_TIMEOUT must be between 0 and 120 seconds")
+    if not 0 < value <= MAX_MODEL_TIMEOUT:
+        raise ValueError(
+            f"AGENTTEST_MODEL_TIMEOUT must be between 0 and {MAX_MODEL_TIMEOUT} seconds")
     return value
 
 
@@ -124,7 +128,7 @@ class ModelSettings(StrictModel):
     base_url: str = Field(repr=False)
     api_key: SecretStr = Field(repr=False)
     protocol: Literal["openai_compatible", "chatecnu"] = "openai_compatible"
-    timeout: float = Field(default=30.0, gt=0, le=120)
+    timeout: float = Field(default=30.0, gt=0, le=MAX_MODEL_TIMEOUT)
     # A per-call window and a per-run transport total. The *authority* to spend is the
     # project's ExecutionBudget; these bounds only keep a request inside a real model context
     # and a sane run. P3-A.1's 100k/120k ceilings refused a legitimate pre-release design
