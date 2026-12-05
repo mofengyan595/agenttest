@@ -2225,7 +2225,7 @@ class ProductTasks:
             store.step_journal = journal
         report = await Workflow(project.document, project.target, project.registry,
             FakeLLM(""), store, transport=scope.transport, environ=svc.environ,
-            task_mode="model_designed", user_task=self.supervision_text(scope, candidate),
+            task_mode="model_designed", user_task=scope.text,
             prepared_plan=scenario, investigation=InvestigationConfig(enabled=False),
             step_journal=journal,
             execution_guard=scope.guard,

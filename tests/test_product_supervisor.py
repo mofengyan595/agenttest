@@ -26,7 +26,7 @@ from agenttest.product_supervisor import (  # noqa: E402
     decision_context,
 )
 from agenttest.project_intake import IntakeInput
-from agenttest.report import ModelCallStats, ReportStore
+from agenttest.report import ModelCallStats, ReportStore, fingerprint
 from agenttest.task_service import TaskService
 from agenttest.task_store import TaskStore
 
@@ -578,6 +578,9 @@ async def test_durable_read_probe_reuses_its_committed_response(tmp_path, monkey
     final, = tool_attempts(db, "task", "read-tool")
     assert result.executed and final["phase"] == EVIDENCE
     assert final["run_id"] == first["run_id"] == restored.summary["cases"][0]["run_id"]
+    report = svc.reports.read(final["run_id"])
+    assert report.user_task_sha256 == fingerprint(restored.text)
+    assert report.plan_derivation["source"] == "SUPERVISION_READ_PROBE"
     assert restored.summary["cases"][0]["outcome"] == "ASSERTION_FAILED"
     assert restored.ledger.requests == 1 and dispatches == [("GET", "/state")]
 
