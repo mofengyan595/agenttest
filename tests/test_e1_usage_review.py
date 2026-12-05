@@ -176,3 +176,29 @@ def test_pending_exception_does_not_claim_unsent_or_invent_identity(reviewed_poo
     assert all(
         not e1_usage_review.remaining_blockers(review, bundle, m) for m in e1_usage_review.FILES
     )
+
+
+def test_followup_pending_approval_preserves_prior_authority(reviewed_pool):
+    _, review, approval = reviewed_pool
+    original = e1_usage_review.disposition_bundle(review, approval)
+    followup = e1_usage_review.disposition_bundle(
+        review,
+        dict(
+            approval,
+            operator_authorization_sha256="b" * 64,
+            choices=dict(
+                ecnu_unknown="hold",
+                claude_unknown="hold",
+                p3a3_pending="accept_terminated_dispatch_unproven",
+            ),
+            termination_evidence=dict(
+                process_evidence_sha256="c" * 64,
+                operator_confirms_ended=True,
+            ),
+        ),
+    )
+    assert len(followup["records"]) == 1
+    assert e1_usage_review.remaining_blockers(review, original, "ecnu-max", followup) == []
+    assert len(e1_usage_review.remaining_blockers(review, original, "gpt-6.2-sol", followup)) == 1
+    with pytest.raises(ValueError, match="DISPOSITION_DUPLICATED"):
+        e1_usage_review.remaining_blockers(review, original, "ecnu-max", original)

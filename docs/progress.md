@@ -4,8 +4,9 @@
 
 ## 2026-12-05 · E1 历史用量集中审核
 
-- 对照 E1.0 冻结账本生成集中审核提案。32 条 UNKNOWN 可按获准组拆成逐调用例外，保留原请求摘要和用量状态。例外只用于此次 E1 开发评测。P3-A.3 预约缺派发与退出证据，当前继续阻断四模型。
-- 用量与恢复定向 **24 passed**，Ruff 和差异空白检查通过。处置及真实生成均为 **0**。已提交集中审核，等待 ECNU 余额、付费中转报价与具体授权。[用量审核单](e1-usage-review.md) · [冻结方案](e1-product-evaluation-plan.md)
+- 按两次授权分别落账 32 条 UNKNOWN 例外与 1 条遗留 PENDING 例外。已核对原批次 Ctrl+C 和退出记录，遗留请求的派发及用量仍未知。原状态、摘要、账本与历史评分保持，例外仅适用于本次 E1。[用量审核单](e1-usage-review.md)
+- E1.0 和集中审核提交 `1356dac` 的远端 CI **7/7**。最终入口定向 **30 passed**，C701 MockTransport 产品闭环和 503 停机控制通过。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47490506573) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47490506486)
+- ecnu-max C701 首次严格完成。真实生成 6 次、15,731 tokens、隔离夹具派发 1 次，原生工具回执匹配。触发冻结调用上限后，其余 5 个 ECNU 位置为 NOT_ATTEMPTED。GPT 与 Claude 各生成一次，HTTP 200 且用量可核对，分别因 Focus 顶层结构和 JSON 语法被拒绝，零业务派发。全批 8 次真实生成、34,306 tokens、外部业务 HTTP 为 0。P3-B2.8 历史 0/5、NO-GO 及 4/5 门槛保持。[E1 冻结与首次结果](e1-product-evaluation-plan.md)
 
 ## 2026-12-03 · E1.0 离线交付与评测准入
 

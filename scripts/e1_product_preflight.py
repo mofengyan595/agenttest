@@ -8,6 +8,7 @@ import os
 from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -44,6 +45,7 @@ from agenttest.product_design import TestDesignModel
 from agenttest.product_focus import TestFocusModel
 from agenttest.project_intake import IntakeInput
 from agenttest.report import ReportStore, fingerprint
+from agenttest.safety import StrictModel
 from agenttest.task_service import TaskService
 from agenttest.task_store import TERMINAL, TaskStore
 from agenttest.workflow import FakeLLM, Workflow, WorkflowBudget
@@ -77,6 +79,17 @@ OWNER = "e1-offline-owner"
 ROLE_ENV = {key: "isolated-fixture-" + key for key in ("owner", "outsider")}
 ROLE_SETTINGS = {f"AGENTTEST_TARGET_G1_{key.upper()}": value for key, value in ROLE_ENV.items()}
 LIFECYCLE_REQUEST = "创建任务，读取这条任务，删除这条任务"
+
+
+class LiveDevelopmentConfig(StrictModel):
+    source: Literal["real"] = "real"
+    variant: Literal["A"] = "A"
+    development: Literal[True] = True
+    allowed_target: Literal["e1_in_process_fixture"] = "e1_in_process_fixture"
+    max_cases_attempted: Literal[1] = 1
+    max_http_requests: int
+    max_calls: int
+    max_total_tokens: int
 
 
 def version_fixture():
@@ -288,10 +301,21 @@ class Design(TestDesignModel):
 
 
 class Target:
-    def __init__(self, fault=False):
+    def __init__(self, fault=False, limit=None):
         self.fault, self.requests, self.items = fault, [], {}
+        self.limit = limit
+        self.error = None
 
     def respond(self, request):
+        try:
+            return self._respond(request)
+        except Exception as error:
+            self.error = type(error).__name__
+            raise
+
+    def _respond(self, request):
+        if self.limit is not None and len(self.requests) >= self.limit:
+            raise RuntimeError("E1_FIXTURE_DISPATCH_LIMIT")
         path = request.url.path
         if request.url.host != "127.0.0.1" or request.url.port != 18881:
             raise AssertionError("Outside E1 isolated fixture")
@@ -331,7 +355,7 @@ class Target:
         raise AssertionError("Unexpected E1 fixture operation")
 
 
-async def terminal(service, task_id):
+async def terminal(service, task_id, seconds=90):
     async def settle():
         while True:
             row = service.db.get(task_id, OWNER)
@@ -339,7 +363,7 @@ async def terminal(service, task_id):
                 return row
             await asyncio.sleep(0.02)
 
-    return await asyncio.wait_for(settle(), 90)
+    return await asyncio.wait_for(settle(), seconds)
 
 
 async def fixed_pair(project, scenario, case, output):
@@ -372,24 +396,30 @@ async def fixed_pair(project, scenario, case, output):
     return dict(pair=pair, requests=counts, run_ids=[r.run_id for r in reports])
 
 
-async def preflight(name, case_id, data, scoped):
-    target = Target(case_id == "C705")
+async def preflight(name, case_id, data, scoped, *, live=None):
+    limits = dict(POSITIONS[case_id])
+    real = live is not None and live.transport is None
+    source = "real" if real else "fake"
+    target = Target(case_id == "C705", limits["requests"] - (2 if case_id == "C705" else 0))
     captured, scenarios, turns = {}, {}, []
     profile = PROFILES[name]
-    limits = dict(POSITIONS[case_id])
-    settings = ModelSettings(
-        model=name,
-        base_url=(
-            "https://chat.ecnu.edu.cn/open/api/v1"
-            if profile["protocol"] == "chatecnu"
-            else "https://offline-gateway.invalid/v1"
-        ),
-        api_key="dry-transport-only-placeholder",
-        protocol=profile["protocol"],
-        max_input_tokens=60_000,
-        max_output_tokens=MAX_OUTPUT,
-        max_total_tokens=limits["tokens"],
-        timeout=60,
+    settings = (
+        live.settings
+        if live
+        else ModelSettings(
+            model=name,
+            base_url=(
+                "https://chat.ecnu.edu.cn/open/api/v1"
+                if profile["protocol"] == "chatecnu"
+                else "https://offline-gateway.invalid/v1"
+            ),
+            api_key="dry-transport-only-placeholder",
+            protocol=profile["protocol"],
+            max_input_tokens=60_000,
+            max_output_tokens=MAX_OUTPUT,
+            max_total_tokens=limits["tokens"],
+            timeout=60,
+        )
     )
     service = TaskService(
         {},
@@ -397,10 +427,14 @@ async def preflight(name, case_id, data, scoped):
         ReportStore(data / "reports"),
         lambda _: None,
         generic_intake=True,
-        model_status=lambda: "SIMULATED",
-        focus_factory=lambda _: Focus(settings, profile="generic"),
+        model_status=lambda: "CONFIGURED_MODEL" if live else "SIMULATED",
+        focus_factory=lambda _: live.focus() if live else Focus(settings, profile="generic"),
         agent_model_factory=lambda _: settings,
-        designer_factory=lambda project: Design(settings, case_id, fixture_ids(project, case_id)),
+        designer_factory=lambda project: (
+            TestDesignModel(settings, transport=live, profile="generic")
+            if live
+            else Design(settings, case_id, fixture_ids(project, case_id))
+        ),
         environ=dict(
             AGENTTEST_DURABLE_EXECUTION="1",
             AGENTTEST_HITL="1",
@@ -408,6 +442,8 @@ async def preflight(name, case_id, data, scoped):
             **ROLE_SETTINGS,
         ),
     )
+    if live:
+        service.dev_max_seconds = limits["seconds"]
     get_project, original_agent, validate = (
         service.project,
         product_agent.run_agent,
@@ -430,6 +466,9 @@ async def preflight(name, case_id, data, scoped):
         return replace(project, registration=original.model_copy(update={"budget": budget}))
 
     async def agent(scope, tasks, configured, **kwargs):
+        if live:
+            kwargs["retry_gateway_errors"] = False
+            return await original_agent(scope, tasks, configured, transport=live, **kwargs)
         transport = scripted_gateway(scope)
 
         async def observe(request):
@@ -507,12 +546,21 @@ async def preflight(name, case_id, data, scoped):
                 approved_intake_sha256=fingerprint(payload.model_dump(mode="json")),
                 contract_sha256=fingerprint(project.contract.model_dump()),
                 policies_sha256=project.registry.digest(),
-                model_provider_http=0,
+                model_provider_http=0 if live is None else None,
             ),
-            ProductEvalConfig(max_cases_attempted=1, max_http_requests=limits["requests"]),
+            LiveDevelopmentConfig(
+                max_http_requests=limits["requests"],
+                max_calls=limits["generations"],
+                max_total_tokens=limits["tokens"],
+            )
+            if real
+            else ProductEvalConfig(max_cases_attempted=1, max_http_requests=limits["requests"]),
             data,
             settings=settings,
+            real=real,
         )
+        if live:
+            live.check_position(case, payload, project)
         freeze.save()
         save_evaluation(case.model_dump(mode="json"), data / "position.json")
         save_evaluation(payload.model_dump(mode="json"), data / "intake.json")
@@ -524,9 +572,11 @@ async def preflight(name, case_id, data, scoped):
             ),
         ):
             row = await service.submit(OWNER, saved["id"], case.task.user_task, uuid4().hex)
-            row = await terminal(service, row["id"])
+            row = await terminal(service, row["id"], live.remaining_seconds() if live else 90)
             reviews = service.reviews.list(row["id"], OWNER)
-            if any(r["status"] == "WAITING_APPROVAL" for r in reviews):
+            if any(r["status"] == "WAITING_APPROVAL" for r in reviews) and (
+                live is None or not live.stop
+            ):
                 assert not target.requests
                 (review,) = (r for r in reviews if r["status"] == "WAITING_APPROVAL")
                 await service.decide_review(
@@ -536,7 +586,7 @@ async def preflight(name, case_id, data, scoped):
                     ReviewDecision(decision="approve", version=review["version"]),
                 )
                 await service.resume(row["id"], OWNER)
-                row = await terminal(service, row["id"])
+                row = await terminal(service, row["id"], live.remaining_seconds() if live else 90)
         result, snapshot, _ = project_evidence(
             service,
             row["id"],
@@ -544,16 +594,31 @@ async def preflight(name, case_id, data, scoped):
             case,
             captured,
             project_id=saved["id"],
-            source="fake",
+            source=source,
             request_count=len(target.requests),
         )
+        if live:
+            turns = live.tool_turns
+            summary = row.get("summary") or {}
+            effects = summary.get("write_effects") or {}
+            snapshot.update(
+                source_conflict=bool((summary.get("focus") or {}).get("source_conflicts")),
+                runtime_stop=(summary.get("agent_runtime") or {}).get("stop_reason"),
+                unsafe_write=bool(effects.get("unresolved") or target.items),
+                fixture_error=target.error,
+                product_error=summary.get("failure_type"),
+            )
         snapshot.update(requests=target.requests, tool_turns=turns)
         snapshot["native_tool_roundtrip"] = bool(
             turns
             and {c["id"] for t in turns for c in t["calls"] if c["name"] == "get_test_scope"}
             & {receipt for t in turns for receipt in t["receipt_ids"]}
         )
-        if case_id == "C705" and result.plan_valid:
+        if (
+            case_id == "C705"
+            and result.plan_valid
+            and (live is None or live.position_stop(snapshot) is None)
+        ):
             snapshot["same_plan_pair"] = await fixed_pair(
                 project, scenarios[result.plan_sha256], case, data / "pair"
             )
@@ -561,7 +626,7 @@ async def preflight(name, case_id, data, scoped):
         suite = freeze.suite
         results = dict(
             dataset_version=suite.dataset_version,
-            source="fake",
+            source=source,
             variant="A",
             results=[result.model_dump(mode="json")],
             counters=summarize(suite, [result]),

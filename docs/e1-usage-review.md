@@ -23,10 +23,12 @@
 
 2026-11-14 的 `frozen/A/investigation-fixed-r1` 归档保留了原任务 `ef27c7519f01436e8508e467c6fc479c`。账本内同任务较早的 16 条调用均为 `ecnu-max`，有 HTTP 200 和请求摘要。待审核行排在其后，状态为 PENDING，原始字段为 `{}`，账本无 WAL。该轮位置日志为空，终止清单无对应记录。本机核查时未发现与该位置匹配的进程。同名正式轮次属于另一归档，不能用于证明早期轮次退出。
 
-这些事实支持“早期归档疑似中断，预约是否派发未证实”。先前 16 条调用能说明该任务用过 ChatECNU，单独的 PENDING 仍缺供应商标识。默认继续阻断四模型。如果操作者有额外证据确认原进程已结束，可以明确接受该预约的残余风险，仅为 E1 记录“已结束、派发未证实”例外。原 PENDING、空摘要和未确认供应商保持。若发现仍活跃或无法确认终止，继续挂起。若取得供应商未收到或实际用量的直接证据，先按证据来源核验，禁止以空预约和进程消失推定零用量。
+复核旧 Codex 终端后确认原批次在北京时间 2026-11-14 23:48:26 收到 Ctrl+C，启动进程 87948 退出码为 1，只输出前 12 个已结束位置。第 13 个位置对应该预约。复核时原进程、原靶场 PID 15120 和归档路径均无相符活进程。当时的代码在调用前用 `{}` 写 PENDING，只有调用返回才补齐用量行，因此可确认本机实验终止，仍无法判明预约是否发到网关。供应商及实际用量保留未知。终止取证位于本地 `.eduwork/e1-p3a3-pending-evidence-dec05.json`。
+
+操作者先批准两组共 32 条 UNKNOWN 逐调用例外，并明确继续阻断 PENDING。终止证据取得后另行批准该条 PENDING 的 E1 例外。两份旁账分别保留各自的授权摘要，无须重复签核前 32 条。重新计算后本次 E1 已无历史用量阻断。原 UNKNOWN、PENDING、空请求摘要及历史账本均保留，零核销。
 
 ## 本地入口
 
 E1.0 原始清单 `.eduwork/e1-usage-review-dec03.json`、冻结 `.eduwork/e1-final-dec03/manifest.json` 及本次提案 `.eduwork/e1-usage-proposal-dec05.json` 均为本地归档。提案摘要 `a4d314215a4309025e20bc5a0473484591a660b333c03a48405b389cfd6349db`。保留全部原始状态，本次生成提案时处置 0 条。
 
-用项目解释器运行 `scripts/e1_usage_review.py <新输出> --frozen-usage <原用量清单> --experiment-manifest <E1 清单>` 重验提案。只有收到明确签核才提供 `--approval <本地审批文件>` 发布旁账。审批文件包含提案摘要、原授权摘要、每组选择与遗留调用终止凭证。已有旁账用 `--existing-dispositions <旁账>` 复算各配置剩余阻断。详见 [M3 方案](multi-model-compatibility-m3.md#unknown-用量与恢复) 和 [审核入口](../scripts/e1_usage_review.py)。
+用项目解释器运行 `scripts/e1_usage_review.py <新输出> --frozen-usage <原用量清单> --experiment-manifest <E1 清单>` 重验提案。只有收到明确签核才提供 `--approval <本地审批文件>` 发布旁账。审批文件包含提案摘要、原授权摘要、每组选择与遗留调用终止凭证。用一个或多个 `--existing-dispositions <旁账>` 复算各配置剩余阻断，拒绝同一调用的重复处置。本次旁账存于本地 `.eduwork/e1-usage-dispositions-dec05.json` 和 `.eduwork/e1-p3a3-pending-disposition-dec05.json`。详见 [M3 方案](multi-model-compatibility-m3.md#unknown-用量与恢复) 和 [审核入口](../scripts/e1_usage_review.py)。

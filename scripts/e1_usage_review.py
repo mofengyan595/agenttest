@@ -434,14 +434,19 @@ def write_dispositions(bundle, destination):
         temporary.unlink(missing_ok=True)
 
 
-def remaining_blockers(review, bundle, model):
+def remaining_blockers(review, bundle, model, *additional_bundles):
     if model not in FILES:
         raise ValueError("E1_USAGE_MODEL_NOT_IN_FREEZE")
-    if bundle is not None and bundle != disposition_bundle(review, bundle["approval"]):
-        raise ValueError("E1_USAGE_DISPOSITIONS_CHANGED")
-    disposed = {
-        r["original"]["authorization_identity_sha256"] for r in (bundle or {}).get("records", [])
-    }
+    disposed = set()
+    for candidate in (bundle, *additional_bundles):
+        if candidate is None:
+            continue
+        if candidate != disposition_bundle(review, candidate["approval"]):
+            raise ValueError("E1_USAGE_DISPOSITIONS_CHANGED")
+        identities = {r["original"]["authorization_identity_sha256"] for r in candidate["records"]}
+        if disposed.intersection(identities):
+            raise ValueError("E1_USAGE_DISPOSITION_DUPLICATED")
+        disposed.update(identities)
     return [
         row["call_id"]
         for rows in review["groups"].values()
@@ -458,7 +463,7 @@ if __name__ == "__main__":
     parser.add_argument("--frozen-usage", type=Path)
     parser.add_argument("--experiment-manifest", type=Path)
     parser.add_argument("--approval", type=Path)
-    parser.add_argument("--existing-dispositions", type=Path)
+    parser.add_argument("--existing-dispositions", type=Path, action="append", default=[])
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new review output")
@@ -480,15 +485,13 @@ if __name__ == "__main__":
             write_dispositions(bundle, args.output)
             print(json.dumps({"records": len(bundle["records"]), "scope": REVIEW_SCOPE}))
         else:
-            bundle = (
-                json.loads(args.existing_dispositions.read_bytes())
-                if args.existing_dispositions
-                else None
-            )
+            bundles = [json.loads(path.read_bytes()) for path in args.existing_dispositions]
             result = dict(
                 proposal=reviewed,
                 proposal_sha256=fingerprint(reviewed),
-                remaining_by_model={m: remaining_blockers(reviewed, bundle, m) for m in FILES},
+                remaining_by_model={
+                    m: remaining_blockers(reviewed, None, m, *bundles) for m in FILES
+                },
                 real_dispatch_authorized=False,
             )
             save_evaluation(result, args.output)
