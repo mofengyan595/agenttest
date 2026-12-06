@@ -407,7 +407,8 @@ async def fixed_pair(project, scenario, case, output):
     return dict(pair=pair, requests=counts, run_ids=[r.run_id for r in reports])
 
 
-async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=False):
+async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=False,
+                    include_receipt_status=False):
     limits = dict(POSITIONS[case_id])
     dispatch_limits = live.cap if live else limits
     product_recovery = live is not None and live.product_recovery
@@ -626,6 +627,7 @@ async def preflight(name, case_id, data, scoped, *, live=None, compact_focus=Fal
             project_id=saved["id"],
             source=source,
             request_count=len(target.requests),
+            include_receipt_status=include_receipt_status,
         )
         if live:
             turns = live.tool_turns

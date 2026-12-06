@@ -10,7 +10,8 @@ from agenttest.step_recovery import EVIDENCE, load_receipt
 from agenttest.task_store import TERMINAL
 
 
-def project_evidence(service, task_id, owner, case, capture, *, project_id, source, request_count):
+def project_evidence(service, task_id, owner, case, capture, *, project_id, source, request_count,
+                     include_receipt_status=False):
     row = service.db.get(task_id, owner)
     summary = row["summary"]
     task_hash = fingerprint(case.task.user_task)
@@ -234,6 +235,10 @@ def project_evidence(service, task_id, owner, case, capture, *, project_id, sour
             for r, s in zip(model_rows, usage)
         ],
     )
+    if include_receipt_status:
+        for identity, row in zip(snapshot["receipt_identities"], receipts):
+            if row["phase"] == EVIDENCE:
+                identity["status_code"] = load_receipt(row)["attempt"]["status_code"]
     return result, snapshot, reports
 
 
