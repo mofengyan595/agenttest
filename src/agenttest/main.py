@@ -51,9 +51,13 @@ def create_app(runs_dir: Path = Path("runs"), *,
                allowed_origins: frozenset[str] = DEFAULT_ORIGINS, task_service=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
-        yield
-        if task_service is not None:
-            await task_service.close()
+        try:
+            if task_service is not None:
+                task_service.start_pending_admissions()
+            yield
+        finally:
+            if task_service is not None:
+                await task_service.close()
 
     app = FastAPI(title="AgentTest", version="0.1.0", lifespan=lifespan)
     app.add_middleware(LocalAccessMiddleware, allowed_origins=allowed_origins)

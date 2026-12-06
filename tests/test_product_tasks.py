@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -270,6 +272,76 @@ async def test_partial_product_task_keeps_evidence_after_restart(tmp_path, monke
         assert len(model_calls) == len(target_calls) == 1
     finally:
         await svc.close()
+
+
+@pytest.mark.asyncio
+async def test_web_startup_dispatches_an_admission_committed_before_process_exit(
+        tmp_path, monkeypatch):
+    models, requests = [], []
+
+    def model(request):
+        models.append(request)
+        return response(dict(interpretation="检查接口状态", questions=[], not_covered=[],
+            cases=[dict(title="检查状态", kind="normal", plan=dict(name="status",
+                steps=[dict(id="read", operation_id="getState", policy_id="web_rule_1",
+                            role=None, arguments=[])]))]))
+
+    def target(request):
+        requests.append(request)
+        return httpx.Response(200, json=dict(state="ready"))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **_: httpx.MockTransport(target))
+    document = json.dumps(dict(openapi="3.0.3", info=dict(title="State", version="1"), paths={
+        "/state": {"get": dict(operationId="getState",
+                               responses={"200": dict(description="ok")})}}))
+    setup = GenericSetup.model_validate(dict(base_url="http://127.0.0.1:18998", assisted=True,
+        isolated_confirmed=True, operations=[dict(operation_id="getState", alias="查看状态",
+            statuses=[200])]))
+    svc = service(tmp_path, model)
+    try:
+        saved = svc.intake.save(IntakeInput(name="状态系统", document=document, generic=setup,
+                                           confirmed=True), "operator")
+    finally:
+        await svc.close()
+    submission = uuid4().hex
+    child = """
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from agenttest.report import ReportStore
+from agenttest.task_service import TaskService
+from agenttest.task_store import TaskStore
+
+root, project_id, submission = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+svc = TaskService({}, TaskStore(root / "tasks.sqlite3"), ReportStore(root / "reports"),
+                  lambda _: None, generic_intake=True, environ={},
+                  model_status=lambda: "CONFIGURED_MODEL")
+svc._enqueue = lambda *_: os._exit(73)
+asyncio.run(svc.submit("operator", project_id, "", submission))
+"""
+    result = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-c", child, str(tmp_path), saved["id"], submission],
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 73, result.stderr
+    initial, = svc.db.list("operator")
+    task_id = initial["id"]
+    assert initial["status"] == "QUEUED"
+    assert svc.db.context(task_id, "operator")["admission"] == "product"
+    assert [event["phase"] for event in svc.db.events(task_id, "operator")] == ["QUEUED"]
+    assert models == requests == []
+
+    reopened = service(tmp_path, model)
+    app = create_app(reopened.reports.root, task_service=reopened)
+    async with app.router.lifespan_context(app):
+        original_worker = reopened._workers[task_id]
+        duplicate = await reopened.submit("operator", saved["id"], "", submission)
+        assert duplicate["id"] == task_id
+        assert reopened._workers[task_id] is original_worker
+        done = await finished(reopened, initial)
+        assert done["status"] == "FINISHED" and done["summary"]["complete"], done
+        assert len(models) == len(requests) == 1
 
 
 @pytest.mark.asyncio

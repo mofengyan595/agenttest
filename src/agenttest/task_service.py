@@ -48,7 +48,7 @@ class TaskService:
                 raise ValueError("PROJECT_REGISTRATION_ID_MISMATCH")
         self.db, self.reports, self.planner_factory = db, reports, planner_factory
         self._lease = ServiceLease(db.path.with_suffix(".service.lock"))
-        self.db.interrupt_unfinished()
+        self._pending_admissions = self.db.interrupt_unfinished(recover_admissions=True)
         self.synthetic = synthetic
         self.analyzer_factory = analyzer_factory
         self.semantic_factory = semantic_factory
@@ -83,6 +83,33 @@ class TaskService:
         from agenttest.product_tasks import ProductTasks
 
         self.product = ProductTasks(self)
+
+    def start_pending_admissions(self) -> None:
+        """Recover submissions that committed before any claimed product execution."""
+        pending, self._pending_admissions = self._pending_admissions, []
+        for row, owner, context in pending:
+            task_id = row["id"]
+            if task_id in self._workers or self.db.get(task_id, owner)["status"] != "QUEUED":
+                continue
+            if self.db.model_usage_blocked():
+                reason = "MODEL_USAGE_REQUIRES_RECONCILIATION"
+            else:
+                try:
+                    project = self.project(row["project_id"])
+                    if project.identity() != row["project_identity"]:
+                        raise ValueError("PROJECT_VERSION_CHANGED_RECHECK_REQUIRED")
+                    if project.registration.require_plan_review:
+                        raise ValueError("PLAN_REVIEW_REQUIRED")
+                    if self.model_status() == "UNAVAILABLE":
+                        raise ValueError("MODEL_NOT_CONFIGURED")
+                    self.product.validate_admission_text(project, context["text"])
+                    self.product.activate_admission(row, owner, context)
+                    continue
+                except (KeyError, OSError, TypeError, ValueError):
+                    reason = "TASK_ADMISSION_RECHECK_REQUIRED"
+            self.db.transition(task_id, owner, "QUEUED", "INTERRUPTED",
+                               summary={**row["summary"], "reason": reason})
+            self.db.event(task_id, "INTERRUPTED")
 
     def project(self, project_id):
         if project_id in self.projects:
@@ -180,21 +207,27 @@ class TaskService:
         state = ("WAITING_REVIEW" if project.registration.require_plan_review else "QUEUED")
         if not ready:
             state = "NEEDS_REVIEW"
-        task_id = uuid4().hex
-        row, created = self.db.create(task_id, owner, submission, project_id, project.identity(),
-                                     fingerprint(text), state, summary)
-        if created:
-            ledger = shared or SuiteLedger(project.target.max_requests,
-                project.registration.budget.suite_max_model_calls,
-                project.registration.budget.suite_max_total_tokens)
-            self._inputs[task_id] = (project_id, text, is_suite, ledger)
-            self._owners[task_id] = owner
-            self.db.event(task_id, state)
-            if state == "QUEUED":
+        context = dict(admission="legacy", submission_signature=fingerprint(
+            dict(suite=suite, parent=parent, replace_pending=replace_pending)))
+        row, created = self.db.create(uuid4().hex, owner, submission, project_id,
+            project.identity(), fingerprint(text), state, summary, initial_context=context)
+        task_id = row["id"]
+        if created or row["status"] in {"QUEUED", "WAITING_REVIEW"}:
+            if task_id not in self._inputs:
+                ledger = shared or SuiteLedger(project.target.max_requests,
+                    project.registration.budget.suite_max_model_calls,
+                    project.registration.budget.suite_max_total_tokens)
+                self._inputs[task_id] = (project_id, text, is_suite, ledger)
+                self._owners[task_id] = owner
+            if row["status"] == "QUEUED":
                 self._enqueue(task_id, owner)
         return row
 
     def _enqueue(self, task_id, owner):
+        if self._shutting_down or task_id in self._workers:
+            return
+        if self.db.get(task_id, owner)["status"] != "QUEUED":
+            return
         operation = (self.product.run(task_id, owner) if task_id in self.product.inputs else
                      self.saved.run(task_id, owner) if task_id in self.saved.inputs
                      else self._run(task_id, owner))

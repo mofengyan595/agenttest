@@ -65,11 +65,48 @@ class TaskStore:
                     ON http_execution(task_id, tool_key);
             """)
 
-    def interrupt_unfinished(self):
+    def interrupt_unfinished(self, *, recover_admissions=False):
         """Only the service that owns the exclusive process lease calls startup recovery."""
+        pending = []
         with self.connect() as db:
-            db.execute("UPDATE tasks SET state='INTERRUPTED' WHERE state IN "
-                       "('QUEUED','RUNNING','WAITING_REVIEW')")
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""
+                SELECT t.*, c.payload AS context_json,
+                       (SELECT COUNT(*) FROM task_events e WHERE e.task_id=t.id) AS event_count,
+                       (SELECT phase FROM task_events e WHERE e.task_id=t.id
+                        ORDER BY sequence LIMIT 1) AS first_phase,
+                       (EXISTS (SELECT 1 FROM http_execution h WHERE h.task_id=t.id)
+                        OR EXISTS (SELECT 1 FROM model_usage_journal m WHERE m.task_id=t.id)
+                        OR EXISTS (SELECT 1 FROM product_durability d WHERE d.task_id=t.id)
+                        OR EXISTS (SELECT 1 FROM human_reviews r WHERE r.task_id=t.id)) AS started
+                FROM tasks t LEFT JOIN task_context c ON c.task_id=t.id AND c.owner=t.owner
+                WHERE t.state IN ('QUEUED','RUNNING','WAITING_REVIEW','INTERRUPTED')
+                ORDER BY t.created, t.id
+            """).fetchall()
+            for row in rows:
+                summary = json.loads(row["summary"])
+                context = None
+                if row["context_json"] is not None:
+                    try:
+                        context = json.loads(row["context_json"])
+                    except ValueError:
+                        pass
+                product = summary.get("mode") == "MODEL_DESIGNED"
+                incomplete = product and not row["started"] and (
+                    not isinstance(context, dict) or not row["event_count"])
+                # Only a complete, newly admitted product task with no evidence of execution
+                # can be scheduled without invoking the interrupted-task recovery path.
+                if (recover_admissions and product and row["state"] == "QUEUED"
+                        and not row["started"]
+                        and not incomplete and context.get("admission") == "product"
+                        and row["event_count"] == 1 and row["first_phase"] == "QUEUED"):
+                    pending.append((self.public(row), row["owner"], context))
+                elif incomplete or row["state"] != "INTERRUPTED":
+                    if incomplete:
+                        summary.setdefault("reason", "TASK_ADMISSION_INCOMPLETE")
+                    db.execute("UPDATE tasks SET state='INTERRUPTED',summary=? WHERE id=?",
+                               (json.dumps(summary, ensure_ascii=False), row["id"]))
+        return pending
 
     @contextmanager
     def connect(self):
@@ -83,22 +120,37 @@ class TaskStore:
             finally:
                 db.close()
 
-    def create(self, task_id, owner, submission, project, identity, request_sha, state, summary):
+    def create(self, task_id, owner, submission, project, identity, request_sha, state, summary,
+               *, initial_context=None):
+        """Atomically persist a submission and its resumable admission evidence."""
         if state not in STATES:
             raise ValueError("TASK_STATE_INVALID")
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM tasks WHERE owner=? AND submission=?",
                              (owner, submission)).fetchone()
             if old:
                 if (old["project"], old["identity"], old["request_sha"]) != (
                         project, identity, request_sha):
                     raise TaskConflict("SUBMISSION_CONFLICT")
+                if initial_context is not None:
+                    saved = db.execute(
+                        "SELECT payload FROM task_context WHERE task_id=? AND owner=?",
+                        (old["id"], owner)).fetchone()
+                    signature = json.loads(saved[0]).get("submission_signature") if saved else None
+                    if signature is not None and signature != initial_context.get(
+                            "submission_signature"):
+                        raise TaskConflict("SUBMISSION_CONFLICT")
                 return self.public(old), False
             if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= 1000:
                 raise TaskConflict("TASK_CATALOG_LIMIT")
             db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?)", (
                 task_id, owner, submission, project, identity, request_sha, state, 1, time.time(),
                 json.dumps(summary, ensure_ascii=False)))
+            if initial_context is not None:
+                db.execute("INSERT INTO task_context VALUES (?,?,?)",
+                           (task_id, owner, json.dumps(initial_context, ensure_ascii=False)))
+                self._record_event(db, task_id, state)
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return self.public(row), True
 
@@ -155,8 +207,12 @@ class TaskStore:
             count = db.execute("SELECT COUNT(*) FROM task_events WHERE task_id=?",
                                (task_id,)).fetchone()[0]
             if count < 2000:
-                db.execute("INSERT INTO task_events(task_id,phase,run_id,requests) VALUES(?,?,?,?)",
-                           (task_id, phase, run_id, requests))
+                self._record_event(db, task_id, phase, run_id=run_id, requests=requests)
+
+    @staticmethod
+    def _record_event(db, task_id, phase, *, run_id=None, requests=0):
+        db.execute("INSERT INTO task_events(task_id,phase,run_id,requests) VALUES(?,?,?,?)",
+                   (task_id, phase, run_id, requests))
 
     def events(self, task_id, owner, after=0):
         with self.connect() as db:

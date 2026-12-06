@@ -584,16 +584,7 @@ class ProductTasks:
             from agenttest.planner_input import validate_user_task
 
             text = validate_user_task(context["text"] + "\n补充：" + text)
-        if svc.private_input_guard(text):
-            raise ValueError("TASK_SECRET_REJECTED")
-        vault = CredentialVault(project.target, svc.environ)
-        try:
-            if vault.contains_secret(text) or any(value and value in text for name, value
-                    in svc.environ.items() if name.startswith("AGENTTEST_TARGET_")
-                    and sensitive_field(name)):
-                raise ValueError("TASK_SECRET_REJECTED")
-        finally:
-            vault.close()
+        self.validate_admission_text(project, text)
         inventory = svc.intake.inspect(svc.intake.record(project.registration.id))["inventory"]
         budget = dict(max_requests=project.target.max_requests,
             max_model_calls=project.registration.budget.suite_max_model_calls,
@@ -615,37 +606,64 @@ class ProductTasks:
                 else str(p.negative.value)) if p.negative.kind == "boundary_outside" else None)
             for p in project.registry.definitions() if p.negative]
         state = "WAITING_REVIEW" if project.registration.require_plan_review else "QUEUED"
+        ledger = SuiteLedger(budget["max_requests"], budget["max_model_calls"],
+                             budget["max_total_tokens"])
+        task_context = dict(text=text, current_request=current_request,
+            requests=[*previous_requests, current_request], previous_result=previous_result,
+            usage=ledger.summary(), admission="product",
+            submission_signature=fingerprint(dict(parent=parent, text=current_request)))
+        candidate_project = svc.environ.get("AGENTTEST_FOCUS_COMPILED_RELEASE_PROJECT")
+        if candidate_project == project.registration.id:
+            from agenttest.product_focus_wire import COMPILED_RELEASE_PROTOCOL
+
+            # Pin the planning protocol to this task. Existing approved assets and project
+            # authority retain their original bindings when the deployment switch changes.
+            task_context["focus_check_protocol"] = COMPILED_RELEASE_PROTOCOL
+        from agenttest.product_focus_wire import COMPACT_SWITCH
+
+        if svc.environ.get(COMPACT_SWITCH) == project.registration.id:
+            task_context["compact_focus"] = True
+        from agenttest.product_design_compiler import PROTOCOL, SWITCH
+
+        if svc.environ.get(SWITCH) == project.registration.id:
+            task_context["design_compilation_protocol"] = PROTOCOL
         row, created = svc.db.create(uuid4().hex, owner, submission, project.registration.id,
-            project.identity(), fingerprint(text), state, summary)
-        if created:
-            ledger = SuiteLedger(budget["max_requests"], budget["max_model_calls"],
-                                 budget["max_total_tokens"])
-            svc._inputs[row["id"]] = (project.registration.id, text, False, ledger)
-            svc._owners[row["id"]] = owner
-            self.inputs.add(row["id"])
-            task_context = dict(text=text, current_request=current_request,
-                requests=[*previous_requests, current_request], previous_result=previous_result,
-                usage=ledger.summary())
-            candidate_project = svc.environ.get("AGENTTEST_FOCUS_COMPILED_RELEASE_PROJECT")
-            if candidate_project == project.registration.id:
-                from agenttest.product_focus_wire import COMPILED_RELEASE_PROTOCOL
-
-                # Pin the planning protocol to this task. Existing approved assets and project
-                # authority retain their original bindings when the deployment switch changes.
-                task_context["focus_check_protocol"] = COMPILED_RELEASE_PROTOCOL
-            from agenttest.product_focus_wire import COMPACT_SWITCH
-
-            if svc.environ.get(COMPACT_SWITCH) == project.registration.id:
-                task_context["compact_focus"] = True
-            from agenttest.product_design_compiler import PROTOCOL, SWITCH
-
-            if svc.environ.get(SWITCH) == project.registration.id:
-                task_context["design_compilation_protocol"] = PROTOCOL
-            svc.db.save_context(row["id"], owner, task_context)
-            svc.db.event(row["id"], state)
-            if state == "QUEUED":
-                svc._enqueue(row["id"], owner)
+            project.identity(), fingerprint(text), state, summary, initial_context=task_context)
+        if row["status"] in {"QUEUED", "WAITING_REVIEW"}:
+            context = task_context if created else svc.db.context(row["id"], owner)
+            self.activate_admission(row, owner, context, ledger=ledger if created else None)
         return row
+
+    def validate_admission_text(self, project, text: str) -> None:
+        svc = self.service
+        if not isinstance(text, str) or svc.private_input_guard(text):
+            raise ValueError("TASK_SECRET_REJECTED")
+        vault = CredentialVault(project.target, svc.environ)
+        try:
+            if vault.contains_secret(text) or any(value and value in text for name, value
+                    in svc.environ.items() if name.startswith("AGENTTEST_TARGET_")
+                    and sensitive_field(name)):
+                raise ValueError("TASK_SECRET_REJECTED")
+        finally:
+            vault.close()
+
+    def activate_admission(self, row, owner, context, *, ledger=None):
+        svc, task_id = self.service, row["id"]
+        if row["summary"].get("mode") != "MODEL_DESIGNED":
+            raise TaskConflict("TASK_ADMISSION_CONTEXT_MISMATCH")
+        if task_id not in self.inputs:
+            text = context["text"]
+            if not isinstance(text, str) or fingerprint(text) != row["request_sha256"]:
+                raise TaskConflict("TASK_ADMISSION_CONTEXT_MISMATCH")
+            budget = row["summary"]["budget"]
+            if ledger is None:
+                ledger = SuiteLedger(budget["max_requests"], budget["max_model_calls"],
+                                     budget["max_total_tokens"])
+            svc._inputs[task_id] = (row["project_id"], text, False, ledger)
+            svc._owners[task_id] = owner
+            self.inputs.add(task_id)
+        if row["status"] == "QUEUED":
+            svc._enqueue(task_id, owner)
 
     async def run(self, task_id, owner):
         svc = self.service

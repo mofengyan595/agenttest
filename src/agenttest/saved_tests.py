@@ -225,16 +225,19 @@ class SavedTests:
             summary["source_run_id"] = references[0][1]
         source_task, run_id = references[0]
         request = dict(assets=references) if batch else dict(source=source_task, run=run_id)
-        row, created = svc.db.create(uuid4().hex, owner, submission, project_id,
-            identity, fingerprint(request), state, summary)
-        if created:
-            svc._owners[row["id"]] = owner
-            svc._inputs[row["id"]] = (project_id, "", False,
-                                       SuiteLedger(project.target.max_requests, 0, 0))
-            self.inputs[row["id"]] = (candidates, identity, batch)
-            svc.db.event(row["id"], state)
-            if state == "QUEUED":
-                svc._enqueue(row["id"], owner)
+        request_hash = fingerprint(request)
+        context = dict(admission="fixed", submission_signature=request_hash)
+        row, _ = svc.db.create(uuid4().hex, owner, submission, project_id,
+            identity, request_hash, state, summary, initial_context=context)
+        task_id = row["id"]
+        if row["status"] in {"QUEUED", "WAITING_REVIEW"}:
+            if task_id not in self.inputs:
+                svc._owners[task_id] = owner
+                svc._inputs[task_id] = (project_id, "", False,
+                                        SuiteLedger(project.target.max_requests, 0, 0))
+                self.inputs[task_id] = (candidates, identity, batch)
+            if row["status"] == "QUEUED":
+                svc._enqueue(task_id, owner)
         return row
 
     def resolve(self, owner, project, source, run_id, *, batch):

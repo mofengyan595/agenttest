@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,6 +31,46 @@ async def settle(svc, task_id, owner):
             return row
         await asyncio.sleep(0.01)
     raise AssertionError("Task failed to terminate")
+
+
+@pytest.mark.parametrize("table", ["task_context", "task_events"])
+def test_failed_initialization_rolls_back_the_entire_submission(tmp_path, table):
+    db = TaskStore(tmp_path / "tasks.sqlite3")
+    with db.connect() as conn:
+        conn.execute(f"CREATE TRIGGER fail_admission BEFORE INSERT ON {table} "
+                     "BEGIN SELECT RAISE(ABORT, 'admission failure'); END")
+    values = ("task", "owner", "submission", "project", "identity", "request", "QUEUED", {})
+    context = dict(admission="product", submission_signature="signature")
+    with pytest.raises(sqlite3.IntegrityError, match="admission failure"):
+        db.create(*values, initial_context=context)
+    with db.connect() as conn:
+        for table_name in ("tasks", "task_context", "task_events"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0] == 0
+        conn.execute("DROP TRIGGER fail_admission")
+    row, created = db.create(*values, initial_context=context)
+    assert created and row["id"] == "task"
+    assert db.context("task", "owner") == context
+    assert [event["phase"] for event in db.events("task", "owner")] == ["QUEUED"]
+
+
+def test_concurrent_submission_has_one_context_and_one_initial_event(tmp_path):
+    db = TaskStore(tmp_path / "tasks.sqlite3")
+
+    def submit(index, *, signature="same"):
+        return db.create(str(index), "owner", "submission", "project", "identity", "request",
+                         "QUEUED", {}, initial_context=dict(
+                             admission="legacy", submission_signature=signature))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(submit, range(8)))
+    task_ids = {row["id"] for row, _ in results}
+    assert len(task_ids) == 1
+    assert sum(created for _, created in results) == 1
+    task_id = task_ids.pop()
+    assert db.context(task_id, "owner")["submission_signature"] == "same"
+    assert [event["phase"] for event in db.events(task_id, "owner")] == ["QUEUED"]
+    with pytest.raises(TaskConflict, match="SUBMISSION_CONFLICT"):
+        submit(9, signature="different")
 
 
 @pytest.mark.asyncio
@@ -73,7 +115,10 @@ async def test_persisted_tasks_and_duplicate_submission_do_not_execute_twice(tmp
     svc = service(tmp_path, factory)
     submission = uuid4().hex
     first = await svc.submit("owner-hash", "tickets", "测试创建工单接口", submission)
+    worker = svc._workers[first["id"]]
     again = await svc.submit("owner-hash", "tickets", "测试创建工单接口", submission)
+    svc._enqueue(first["id"], "owner-hash")
+    assert svc._workers[first["id"]] is worker
     assert first["id"] == again["id"]
     finished = await settle(svc, first["id"], "owner-hash")
     assert finished["status"] == "FINISHED" and finished["summary"]["task_satisfied"]
@@ -82,6 +127,8 @@ async def test_persisted_tasks_and_duplicate_submission_do_not_execute_twice(tmp
         "QUEUED", "PLANNING", "VALIDATING", "EXECUTING", "FINISHED"}
     with pytest.raises(TaskConflict):
         await svc.submit("owner-hash", "tickets", "关闭工单", submission)
+    with pytest.raises(TaskConflict, match="SUBMISSION_CONFLICT"):
+        await svc.submit("owner-hash", "tickets", "测试创建工单接口", submission, suite=True)
     with pytest.raises(KeyError):
         svc.db.get(first["id"], "different-owner")
     assert "测试创建工单接口".encode() not in svc.db.path.read_bytes()
@@ -144,6 +191,28 @@ def test_restart_marks_unfinished_interrupted_and_never_reconstructs_requests(tm
     restarted = TaskStore(db.path)
     restarted.interrupt_unfinished()
     assert all(row["status"] == "INTERRUPTED" for row in restarted.list("owner"))
+
+
+def test_restart_leaves_incomplete_admissions_and_possible_writes_interrupted(tmp_path):
+    db = TaskStore(tmp_path / "tasks.sqlite3")
+    summary = dict(mode="MODEL_DESIGNED")
+    db.create("old-half", "owner", "half", "project", "identity", "request", "QUEUED", summary)
+    db.create("review", "owner", "review", "project", "identity", "request", "WAITING_REVIEW",
+              summary, initial_context=dict(admission="product", submission_signature="review"))
+    db.create("dispatched", "owner", "write", "project", "identity", "request", "QUEUED", summary,
+              initial_context=dict(admission="product", submission_signature="write"))
+    with db.connect() as conn:
+        conn.execute("INSERT INTO http_execution VALUES (?,?,?,?,?,?,?,?,?)", (
+            "dispatched", "tool", "run", "write", 1, "DISPATCHED", "identity", None, 0.0))
+    assert db.interrupt_unfinished(recover_admissions=True) == []
+    half = db.get("old-half", "owner")
+    assert half["status"] == "INTERRUPTED"
+    assert half["summary"]["reason"] == "TASK_ADMISSION_INCOMPLETE"
+    assert db.get("review", "owner")["status"] == "INTERRUPTED"
+    assert db.get("dispatched", "owner")["status"] == "INTERRUPTED"
+    with db.connect() as conn:
+        assert conn.execute("SELECT phase, receipt FROM http_execution").fetchone()[:] == (
+            "DISPATCHED", None)
 
 
 @pytest.mark.asyncio
