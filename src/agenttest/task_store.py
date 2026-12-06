@@ -11,6 +11,7 @@ from agenttest.report_files import pinned_directory, regular
 
 TERMINAL = {"FINISHED", "NEEDS_REVIEW", "CANCELLED", "INTERRUPTED"}
 STATES = TERMINAL | {"QUEUED", "RUNNING", "WAITING_REVIEW"}
+TASK_LIMIT = 1000
 EVENT_LIMIT = 2000
 EVENT_LIMIT_REACHED = "EVENT_LIMIT_REACHED"
 CRITICAL_EVENTS = TERMINAL | {"WAITING_REVIEW", "REPORT"}
@@ -145,7 +146,7 @@ class TaskStore:
                             "submission_signature"):
                         raise TaskConflict("SUBMISSION_CONFLICT")
                 return self.public(old), False
-            if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= 1000:
+            if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= TASK_LIMIT:
                 raise TaskConflict("TASK_CATALOG_LIMIT")
             db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?)", (
                 task_id, owner, submission, project, identity, request_sha, state, 1, time.time(),

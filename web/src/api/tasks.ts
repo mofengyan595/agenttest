@@ -350,7 +350,8 @@ export async function call<T>(
       throw new Error("接口范围预览已变化，请重新预览并确认。");
     }
     if (response.status === 409 && code) {
-      const fixedErrors: Record<string, string> = {
+      const conflicts: Record<string, string> = {
+        TASK_CATALOG_LIMIT: "本工作区已达到任务容量上限。可继续查看和恢复已有任务。",
         FIXED_BATCH_SELECT_UNIQUE_ASSETS: "请选择 2 到 10 项不同资产。",
         FIXED_BATCH_SINGLE_PROJECT_REQUIRED: "请为同一个项目分别创建批量回归。",
         FIXED_BATCH_REQUEST_BUDGET_EXCEEDED: "所选计划超过该项目的请求预算，请减少资产数量。",
@@ -359,7 +360,7 @@ export async function call<T>(
         FIXED_WRITE_LIFECYCLE_REQUIRED: "所选资产缺少可重复验证的写入与清理计划。",
         FIXED_HITL_APPROVAL_REQUIRED: "当前规则要求执行审批，请通过正常任务重新验证。",
       };
-      if (fixedErrors[code]) throw new Error(fixedErrors[code]);
+      if (conflicts[code]) throw new Error(conflicts[code]);
     }
     if (response.status === 422) {
       const messages: Record<string, string> = {

@@ -15,7 +15,14 @@ from agenttest.main import create_app
 from agenttest.portability_demo import EXAMPLES
 from agenttest.report import ReportStore, fingerprint
 from agenttest.task_service import TaskService
-from agenttest.task_store import EVENT_LIMIT, EVENT_LIMIT_REACHED, TERMINAL, TaskConflict, TaskStore
+from agenttest.task_store import (
+    EVENT_LIMIT,
+    EVENT_LIMIT_REACHED,
+    TASK_LIMIT,
+    TERMINAL,
+    TaskConflict,
+    TaskStore,
+)
 
 
 def service(tmp_path, factory=None):
@@ -376,6 +383,42 @@ async def test_timeline_and_paginated_stream_preserve_terminal_events_at_capacit
             assert len(streamed) == EVENT_LIMIT + 4
             assert all(event["phase"] == "PLANNING" for event in streamed[:EVENT_LIMIT])
             assert streamed[-4:] == tail
+    finally:
+        await svc.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_limit_explains_rejection_and_preserves_pending_history(tmp_path):
+    svc = service(tmp_path)
+    app = create_app(svc.reports.root, task_service=svc)
+    transport = httpx.ASGITransport(app, client=("127.0.0.1", 12345))
+    try:
+        async with httpx.AsyncClient(transport=transport,
+                                    base_url="http://127.0.0.1:8000") as client:
+            session = await client.get("/api/task-session")
+            owner = fingerprint(client.cookies["agenttest_task_session"])
+            task_id = uuid4().hex
+            svc.db.create(task_id, owner, "pending", "tickets", "identity", "request",
+                          "INTERRUPTED", {})
+            with svc.db.connect() as conn:
+                conn.executemany("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                    (str(i), owner, str(i), "tickets", "identity", "request",
+                     "FINISHED", 1, 2_000_000_000 + i, "{}") for i in range(TASK_LIMIT - 1)])
+                conn.execute("INSERT INTO http_execution VALUES (?,?,?,?,?,?,?,?,?)", (
+                    task_id, "tool", "run", "write", 1, "DISPATCHED", "identity", None, 0.0))
+            response = await client.post("/api/tasks", json=dict(project_id="tickets",
+                user_task="创建工单", submission_id=uuid4().hex),
+                headers={"x-agenttest-csrf": session.json()["csrf_token"]})
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "TASK_CATALOG_LIMIT"
+            lookup = await client.get(f"/api/tasks/{task_id}")
+            assert lookup.is_success and lookup.json()["status"] == "INTERRUPTED"
+            with svc.db.connect() as conn, sqlite3.connect(":memory:") as restored:
+                conn.backup(restored)
+                assert restored.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == TASK_LIMIT
+                assert restored.execute(
+                    "SELECT phase, receipt FROM http_execution WHERE task_id=?",
+                    (task_id,)).fetchone() == ("DISPATCHED", None)
     finally:
         await svc.close()
 
