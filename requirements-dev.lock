@@ -1,9 +1,9 @@
-# Exact Windows / Python 3.11 environment snapshot, 2026-10-11
+# Python 3.11 environment snapshot with V1-RC security updates.
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
 attrs==26.1.0
-certifi==2026.7.22
+certifi==2026.10.23
 click==8.5.0
 colorama==0.4.6
 fastapi==0.143.0
@@ -18,10 +18,10 @@ jsonschema-specifications==2025.9.1
 lazy-object-proxy==1.12.0
 openapi-schema-validator==0.9.0
 openapi-spec-validator==0.9.0
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
 packaging==26.3
 pathable==0.6.0
-pip==24.0
+pip==26.2
 pluggy==1.6.0
 pydantic==2.14.0
 pydantic-settings==2.15.0
@@ -36,7 +36,7 @@ referencing==0.37.0
 rfc3339-validator==0.1.4
 rpds-py==2026.9.1
 ruff==0.17.0
-setuptools==79.0.1
+setuptools==84.1.0
 six==1.17.0
 starlette==1.7.0
 typing-inspection==0.4.4

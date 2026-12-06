@@ -13,12 +13,15 @@
 
 需要 Python 3.11、Node.js 22.12+、npm 和 Git。先克隆仓库并进入 `agenttest`。首次安装需要联网，离线演示使用进程内的模拟目标，无需 Docker 或模型密钥。
 
+以下命令使用主配置 `deepagents,mcp`。Linux CI 运行主配置的完整离线回归，Windows CI 覆盖安装、启动、执行、审批、持久化和恢复专项。开发基础配置使用 `dev`，历史兼容配置使用 `dev,agent,mcp`。`agent` 与 `deepagents` 固定的 LangGraph 版本不同，两者须使用独立虚拟环境。[开发检查](docs/development-checks.md)
+
 **Windows PowerShell**
 
 ```powershell
 git clone https://github.com/mofengyan595/agenttest.git
 cd agenttest
 py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: pip==26.2
 .\.venv\Scripts\python.exe -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
 npm --prefix web ci
 npm --prefix web run build
@@ -31,6 +34,7 @@ npm --prefix web run build
 git clone https://github.com/mofengyan595/agenttest.git
 cd agenttest
 python3.11 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: pip==26.2
 .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
 npm --prefix web ci
 npm --prefix web run build

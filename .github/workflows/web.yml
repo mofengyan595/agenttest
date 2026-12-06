@@ -27,10 +27,10 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
           cache: npm
@@ -39,16 +39,17 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-      - name: Disposable API dependencies
+      - name: Install the main API profile in a clean environment
         working-directory: .
         shell: bash
         run: |
           python -m venv .venv
-          "${{ matrix.python }}" -m pip install -r requirements-agent.lock
-          "${{ matrix.python }}" -m pip install --no-build-isolation --no-deps -e '.[dev,agent,mcp]'
+          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2
+          "${{ matrix.python }}" -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
+          "${{ matrix.python }}" -m pip check
       - name: Browser runtime
         shell: bash
         run: npx playwright install --with-deps chromium
@@ -58,18 +59,11 @@ jobs:
           PLAYWRIGHT_CHANNEL: chromium
           LANGSMITH_TRACING: 'false'
           LANGCHAIN_TRACING_V2: 'false'
-      - name: Install Linux approval-browser profile
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: |
-          python -m venv .venv-review
-          .venv-review/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents]'
-          .venv-review/bin/python -m pip check
       - name: Linux report ownership and symlink boundaries
         if: runner.os == 'Linux'
         working-directory: .
         run: |
-          .venv-review/bin/python -m pytest -q -rs \
+          .venv/bin/python -m pytest -q -rs \
             tests/test_task_service.py::test_task_reports_are_excluded_from_the_public_catalog_and_require_owner \
             tests/test_console_api.py::test_link_escape_rejected
       - name: Keyless approval, recovery and unknown-write browser acceptance
@@ -77,7 +71,7 @@ jobs:
         run: npm run test:e2e -- e2e/task-review.spec.ts --output test-results/w1
         env:
           AGENTTEST_W1_E2E: '1'
-          AGENTTEST_W1_PYTHON: ${{ github.workspace }}/.venv-review/bin/python
+          AGENTTEST_W1_PYTHON: ${{ github.workspace }}/.venv/bin/python
           CONSOLE_BASE_URL: http://127.0.0.1:18065
           PLAYWRIGHT_CHANNEL: chromium
           LANGSMITH_TRACING: 'false'
@@ -87,10 +81,10 @@ jobs:
         run: npm run test:e2e -- e2e/g3-intake.spec.ts --output test-results/g3
         env:
           AGENTTEST_G3_E2E: '1'
-          AGENTTEST_G3_PYTHON: ${{ github.workspace }}/.venv-review/bin/python
+          AGENTTEST_G3_PYTHON: ${{ github.workspace }}/.venv/bin/python
           CONSOLE_BASE_URL: http://127.0.0.1:18065
           PLAYWRIGHT_CHANNEL: chromium
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
           name: console-e2e-${{ matrix.os }}

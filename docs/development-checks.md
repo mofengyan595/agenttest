@@ -43,6 +43,13 @@ JUnit 报告；异常退出、报告缺失/损坏或900秒超时均不能报通�
 
 ## 完整离线与真实模型验收
 
+交付工程验证使用 [主配置 CI](../.github/workflows/ci.yml) 和 [主配置浏览器检查](../.github/workflows/web.yml)。
+`agent` 是历史兼容配置，和 `deepagents` 使用不同的 LangGraph 固定版本，应分别安装。
+更新发布依赖时，对干净安装的 Python 包及 Base、Legacy 锁定依赖查询 PyPI 漏洞公告，对 Web
+锁文件执行 `npm audit`。核对 Actions 引用的完整提交来自对应上游。
+Git 历史密钥扫描使用 Gitleaks 的脱敏输出，复核命中后记录处置。
+有影响正式配置的高风险公告或确认泄露的有效凭据时，记录影响与处置并阻断受影响的交付能力。
+
 完整离线入口使用所有默认收集的测试，不接受局部文件或筛选环境变量：
 
 ```powershell

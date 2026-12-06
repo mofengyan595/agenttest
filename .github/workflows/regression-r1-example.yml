@@ -3,7 +3,7 @@ name: Saved regression CI example
 on:
   push:
     branches: [master]
-    paths: ['.github/workflows/regression-r1-example.yml']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -17,13 +17,13 @@ jobs:
       LANGSMITH_TRACING: 'false'
       LANGCHAIN_TRACING_V2: 'false'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
           cache: npm
@@ -31,7 +31,8 @@ jobs:
       - name: Install the reviewed keyless browser profile
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents]'
+          .venv/bin/python -m pip install --only-binary=:all: pip==26.2
+          .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
           .venv/bin/python -m pip check
       - name: Build and install local browser runtime
         working-directory: web
@@ -57,7 +58,7 @@ jobs:
           test "${#archives[@]}" -eq 1
           .venv/bin/python scripts/r1_regression_ci.py --bundle "${archives[0]}" \
             --data runs/r1-browser-workspace --output runs/r1-ci-results
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: isolated-regression-evidence

@@ -1,4 +1,7 @@
-# P2 autonomous runtime: the exact set the product installs for Deep Agents.
+# Constraints for the Deep Agents runtime. Install the main profile with:
+#   python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
+#
+# The legacy agent extra pins a different LangGraph release and is a separate profile.
 #
 # Install offline from the vendored wheelhouse:
 #   pip install --no-index --find-links .eduwork/wheels --no-deps \
@@ -21,3 +24,5 @@ aiosqlite==0.22.1
 sqlite-vec==0.1.9
 wcmatch==12.0.1
 bracex==3.2.2
+certifi>=2026.10.23
+opentelemetry-api>=1.45.2
