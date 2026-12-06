@@ -420,8 +420,8 @@ def subject_scope(project, text: str, kind: str) -> dict:
             cues.extend(matched)
     original = text or ""
     lexical = _named_operations(allowed, original)
-    from agenttest.requirement_ledger import explicit_http_statuses
     from agenttest.request_requirements import evidence_fragment, request_atoms
+    from agenttest.requirement_ledger import explicit_http_statuses
 
     atoms = request_atoms(original)
     witnesses = approved_scope_sources(project, atoms)
