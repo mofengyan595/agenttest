@@ -15,7 +15,7 @@
 .\.venv\Scripts\python.exe scripts/serve_web_workspace.py --isolated-model-env .env.ecnu-max --data runs/m1-ecnu-max --port 18012
 ```
 
-`--isolated-model-env` 固定服务启动时读到的模型、Base URL、Key 与可选超时。模型设置忽略进程覆盖，独立文件缺字段或无效时服务显示不可用。工作区的目标账号仍按既有规则读取默认 `.env` 和进程变量。切换模型须重新启动并选择另一文件。脚本内的隔离等价入口为 `ModelSettings.from_env_file(path, environ={})`。Git 忽略默认和分模型文件，请保留密钥于本地。文件只允许读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`AGENTTEST_MODEL`、`AGENTTEST_MODEL_TIMEOUT`，协议按配置的 Base URL 识别。
+`--isolated-model-env` 固定服务启动时读到的模型、Base URL、Key 和可选协议设置。模型设置忽略进程覆盖，独立文件缺字段或无效时服务显示不可用。工作区的目标账号仍按既有规则读取默认 `.env` 和进程变量。切换模型须重新启动并选择另一文件。脚本内的隔离等价入口为 `ModelSettings.from_env_file(path, environ={})`。Git 忽略默认和分模型文件，请保留密钥于本地。协议按配置的 Base URL 识别，模型文件可使用 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`AGENTTEST_MODEL`、`AGENTTEST_MODEL_TIMEOUT` 和下节 E4 的两个选项。
 
 以上命令仅说明如何指定服务配置。实际发送取决于后续启动任务，付费模型和真实评测需单独授权。ECNU 用于日常开发和主评测，任务预算、超时及 UNKNOWN 门禁均生效。GPT 和 Claude 的网关声明目前仅覆盖兼容 Chat Completions，结构化输出、Token 参数和多轮 Tool Calling 仍需在受控预算内验证。[M1 证据与冻结方案](multi-model-compatibility-m1.md)
 
@@ -24,6 +24,14 @@
 普通兼容协议的 Focus/Design 请求补全严格 Schema 中只允许空数组的 `items`，业务约束与本地解码规则保持一致。ECNU 仍使用原非严格包络。本地传输扣留正文前已观测的 HTTP 状态可留在脱敏遥测中。没有可信用量时维持 UNKNOWN，停止续轮及重试。标准兼容请求、结构化语义和两轮工具消息均有离线回归。修复后尚未向真实网关发出验证请求。[M3 证据](multi-model-compatibility-m3.md)
 
 产品工作区内的未决 UNKNOWN/PENDING 在停机重启后继续生效。已终结任务的 UNKNOWN 由操作员按原调用 ID、任务 ID 和请求摘要附核验回执，或在明确授权下走单条例外。原 UNKNOWN 不改写，后续仍重新预留预算。更换配置、重建账本或估算用量均不可替代核销。M2 冻结实验使用独立归档，ECNU 和 Claude 的两条历史 UNKNOWN 仍未处理。[人工例外证据](rw-lifecycle-usage-exception-20261109.md) · [M3 恢复审查](multi-model-compatibility-m3.md#unknown-用量与恢复)
+
+## E4 Chat Completions 兼容配置
+
+独立模型文件还可设置 `AGENTTEST_STRUCTURED_OUTPUT=tool_auto`。只给已验证支持标准工具声明和 `tool_choice: auto` 的兼容中转启用。默认 `json_schema` 沿用原结构化包络，学校原生协议继续使用原配置。
+
+该配置要求响应携带恰好一次同名函数提案，再由原结构化解码器和产品校验器验证。函数仅传递规划参数，产品中的原生工具派发和回执仍走原入口。现有 Focus 有界纠错只在用量已知时重发格式错误，并重新验证整份提案。[E4 报告](e4-multi-model-and-product-validation.md)
+
+兼容中转拒绝自定义采样温度时，可在对应模型文件使用 `AGENTTEST_AGENT_TEMPERATURE=provider_default`，Agent 工具回合会省略 `temperature`，交给提供方默认值。常用设置仍为 `zero`。两个选项分别配置，结构化提案只读单个匹配函数的参数，同一消息中的额外正文不参与验证或执行。[E4 报告](e4-multi-model-and-product-validation.md)
 
 ## 当前网页产品入口（2026-10-28）
 

@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from agenttest.credentials import CredentialVault
 from agenttest.diagnostics import Layer, ValidationFailure
-from agenttest.llm_planner import OpenAICompatiblePlanner
+from agenttest.llm_planner import STRUCTURED_FORMAT_ERRORS, OpenAICompatiblePlanner
 from agenttest.onboarding import _public_metadata
 from agenttest.plan_json import bounded_json
 from agenttest.product_checks import MAX_REQUESTED_CHECKS, RequestedCheck, validate_requested_checks
@@ -485,7 +485,10 @@ class TestFocusModel(OpenAICompatiblePlanner):
 
             schema, public = compact_request(context)
             prune_schema_definitions(schema)
-            return self._encode_request(schema, public, COMPACT_PROMPT,
+            prompt = COMPACT_PROMPT
+            if hint := (context.get("previous_error") or {}).get("detail", {}).get("hint"):
+                prompt += "\n" + hint
+            return self._encode_request(schema, public, prompt,
                                         "agenttest_focus_compact_" + fingerprint(schema)[:12])
         schema = FocusSelection.model_json_schema()
         # Presentation language is reported separately; it never gates a decode.
@@ -609,7 +612,9 @@ class TestFocusModel(OpenAICompatiblePlanner):
         if compiled and isinstance(wire, dict) and "requested_checks" in wire:
             raise ValidationFailure(Layer.MODEL, "FOCUS_COMPILED_CHECKS_CONFLICT")
         if type(wire) is not dict or set(wire) != keys:
-            raise ValidationFailure(Layer.MODEL, "FOCUS_WIRE_SHAPE_INVALID")
+            failure = ValidationFailure(Layer.MODEL, "FOCUS_WIRE_SHAPE_INVALID")
+            failure.diagnostic.detail = dict(required_root_fields=sorted(keys))
+            raise failure
         requirements = []
         requirement_failure = None
         if 'request_atoms' in context:
@@ -842,8 +847,10 @@ def prepare_compiled_focus(project, context, policies):
 
 def prepare_compact_focus(project, context, operations, policies):
     """Offer a smaller wire shape only when all omitted choices are already constrained."""
-    if any(context.get(key) for key in ("previous_requests", "previous_result", "previous_error",
-                                       "project_notes", "boundary_links")):
+    error = context.get("previous_error")
+    if (error and error.get("code") not in STRUCTURED_FORMAT_ERRORS
+            or any(context.get(key) for key in ("previous_requests", "previous_result",
+                                               "project_notes", "boundary_links"))):
         return None
     owned = set(context.get("trusted_scope_clauses", ()))
     sources = [atom for atom in context["request_atoms"] if atom["source_id"] not in owned]

@@ -19,7 +19,7 @@ from agenttest.diagnostics import (
 )
 from agenttest.fixed_plan import FixedPlanSnapshot
 from agenttest.goal_suite import BudgetPlanner, BudgetTransport, SuiteLedger
-from agenttest.llm_planner import PlannerFailure
+from agenttest.llm_planner import STRUCTURED_FORMAT_ERRORS, PlannerFailure
 from agenttest.model_retry import TRANSIENT_STATUSES, retry_delay
 from agenttest.model_timing import model_deadline
 from agenttest.product_checks import MAX_REQUESTED_CHECKS
@@ -210,6 +210,11 @@ def focus_repair_payload(project, diagnostic, *, atoms=(), scope_sources=()):
               "按 must_delete 删除字段、按 must_be_null 把字段置为 null、"
               "按 must_match 改正字段；omitted 里的条目数量按 violations 中同类别的 "
               "violated_constraint 与 expected_rule 一并处理。"))
+    if payload.get("code") in STRUCTURED_FORMAT_ERRORS:
+        base["hint"] = ("重新提交一份符合本次 Schema 的结构化提案。使用准确字段名，"
+                        "勿输出说明或 Markdown。保留原文、授权和已批准取值。")
+    if root_fields := (payload.get("detail") or {}).get("required_root_fields"):
+        base["hint"] += " 顶层必须恰好使用这些字段：" + ", ".join(root_fields) + "。"
     edits = dict(must_delete=[], must_be_null=[], must_match=[])
     for item in violations:
         for key in edits:
@@ -816,7 +821,9 @@ class ProductTasks:
                                 # are never retried, because a second answer would have to guess an
                                 # approved value.
                                 repairable = (order_code.startswith("FOCUS_")
-                                              or order_code.startswith("MODEL_SCHEMA_"))
+                                              or order_code.startswith("MODEL_SCHEMA_")
+                                              or order_code in STRUCTURED_FORMAT_ERRORS
+                                              and focus_model.stats.usage_state == "KNOWN")
                                 # A policy-supplied negative sample is often emitted as an exact
                                 # user literal. Retry only this wire slot; all values still pass
                                 # the original source check on the replacement proposal.

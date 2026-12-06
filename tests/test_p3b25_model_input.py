@@ -86,6 +86,29 @@ async def wire(payload) -> tuple[str, str]:
     return text, body
 
 
+@pytest.mark.asyncio
+async def test_provider_default_omits_temperature_from_agent_request():
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import HumanMessage
+
+    from agenttest.deep_harness.chat_model import build_chat_model
+
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=dict(choices=[dict(finish_reason="stop",
+            message=dict(role="assistant", content="done"))],
+            usage=dict(prompt_tokens=10, completion_tokens=2, total_tokens=12)))
+
+    default = settings()
+    for config in (default, default.model_copy(update={"agent_temperature": "provider_default"})):
+        model = build_chat_model(config, transport=httpx.MockTransport(handler))
+        await model._agenerate([HumanMessage(content="audit")])
+    assert sent[0].pop("temperature") == 0
+    assert sent[0] == sent[1]
+
+
 def poisoned_case(group_id="group_1"):
     case = archived("release-v5", 0)
     case["group_id"] = group_id

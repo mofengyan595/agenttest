@@ -9,7 +9,12 @@ from test_goal_suite import SyntheticPlanner, _project
 
 from agenttest.dsl import Scenario
 from agenttest.goal_conversation import GoalConversation
-from agenttest.llm_planner import ModelSettings, PlannerFailure
+from agenttest.llm_planner import (
+    STRUCTURED_OUTPUT_TOOL,
+    ModelSettings,
+    OpenAICompatiblePlanner,
+    PlannerFailure,
+)
 from agenttest.native_tools import NativeFunctionPlanner
 from agenttest.planner_input import planning_context
 from agenttest.portability_demo import project_inputs
@@ -59,6 +64,51 @@ async def test_native_envelope_and_json_share_schema_and_dsl_conversion():
     assert function["parameters"]["additionalProperties"] is False
     assert payload["tool_choice"]["function"]["name"] == function["name"]
     assert planner.stats.calls == 1 and planner.stats.total_tokens == 150
+
+
+@pytest.mark.asyncio
+async def test_auto_carrier_proposes_only_and_keeps_the_same_schema():
+    settings = ModelSettings(model="synthetic-model", base_url="https://model.invalid/v1",
+                             api_key="synthetic-credential")
+    auto = settings.model_copy(update={"structured_output": "tool_auto"})
+    context = native_context()
+    normal = json.loads(OpenAICompatiblePlanner(settings, profile="generic")
+                        .prepare_request(context))
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        result = native_completion(name=STRUCTURED_OUTPUT_TOOL)
+        result["choices"][0]["message"]["content"] = "```json\n{untrusted text}\n```"
+        return httpx.Response(200, json=result)
+
+    planner = OpenAICompatiblePlanner(auto, httpx.MockTransport(respond), profile="generic")
+    assert Scenario.model_validate_json(await planner.generate(context)).steps[0].id == "open"
+    payload, = requests
+    assert payload["tool_choice"] == "auto" and payload["parallel_tool_calls"] is False
+    assert "response_format" not in payload
+    function = payload["tools"][0]["function"]
+    assert function["strict"] is True
+    assert function["parameters"] == normal["response_format"]["json_schema"]["schema"]
+    assert planner.stats.usage_state == "KNOWN"
+    planner = OpenAICompatiblePlanner(auto, httpx.MockTransport(lambda _: httpx.Response(
+        200, json=native_completion(name="other_tool"))), profile="generic")
+    with pytest.raises(PlannerFailure) as error:
+        await planner.generate(context)
+    assert error.value.diagnostic.code == "MODEL_TOOL_CALL_INVALID"
+    assert planner.stats.usage_state == "KNOWN"
+
+    result = native_completion(name=STRUCTURED_OUTPUT_TOOL)
+    message = result["choices"][0]["message"]
+    function = message["tool_calls"][0]["function"]
+    message["content"] = function["arguments"]
+    function["arguments"] = "```json\n" + function["arguments"] + "\n```"
+    planner = OpenAICompatiblePlanner(auto, httpx.MockTransport(lambda _: httpx.Response(
+        200, json=result)), profile="generic")
+    with pytest.raises(PlannerFailure) as error:
+        await planner.generate(context)
+    assert error.value.diagnostic.code == "MODEL_JSON_INVALID"
+    assert planner.stats.usage_state == "KNOWN"
 
 
 @pytest.mark.asyncio

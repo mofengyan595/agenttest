@@ -2,15 +2,15 @@
 
 import json
 
-from agenttest.diagnostics import Layer, ValidationFailure
-from agenttest.llm_planner import OpenAICompatiblePlanner, PlannerFailure
+from agenttest.llm_planner import OpenAICompatiblePlanner, PlannerFailure, structured_tool_arguments
 from agenttest.report import Outcome, fingerprint
 from agenttest.tool_registry import native_plan_tool
 
 
 class NativeFunctionPlanner(OpenAICompatiblePlanner):
     def __init__(self, settings, transport=None, *, provider_supported=False):
-        super().__init__(settings, transport, profile="generic", planning_constraints=True)
+        super().__init__(settings.model_copy(update={"structured_output": "json_schema"}),
+                         transport, profile="generic", planning_constraints=True)
         self._provider_supported = provider_supported
 
     def prepare_request(self, context):
@@ -32,11 +32,4 @@ class NativeFunctionPlanner(OpenAICompatiblePlanner):
         return encoded
 
     def _message_content(self, choice):
-        calls = choice["message"].get("tool_calls", [])
-        if (choice["finish_reason"] != "tool_calls" or len(calls) != 1
-                or calls[0].get("type") != "function"
-                or calls[0].get("function", {}).get("name") != "submit_test_plan"
-                or choice["message"].get("content") not in {None, ""}
-                or not isinstance(calls[0]["function"].get("arguments"), str)):
-            raise ValidationFailure(Layer.MODEL, "MODEL_TOOL_CALL_INVALID")
-        return calls[0]["function"]["arguments"]
+        return structured_tool_arguments(choice, "submit_test_plan")

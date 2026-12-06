@@ -120,7 +120,26 @@ def model_timeout(raw: str | None, default: float = 30.0) -> float:
 
 
 MODEL_ENV_KEYS = frozenset({"OPENAI_API_KEY", "OPENAI_BASE_URL", "AGENTTEST_MODEL",
-                            "AGENTTEST_MODEL_TIMEOUT"})
+                            "AGENTTEST_MODEL_TIMEOUT", "AGENTTEST_STRUCTURED_OUTPUT",
+                            "AGENTTEST_AGENT_TEMPERATURE"})
+STRUCTURED_OUTPUT_TOOL = "submit_structured_output"
+STRUCTURED_FORMAT_ERRORS = frozenset({"JSON_SYNTAX", "MODEL_TOOL_CALL_INVALID"})
+
+
+def structured_tool_arguments(choice, name, *, allow_text=False):
+    """Read one matching, non-executable structured-proposal carrier."""
+    message = choice["message"]
+    calls, content = message.get("tool_calls"), message.get("content")
+    if (choice["finish_reason"] != "tool_calls" or not isinstance(calls, list)
+            or len(calls) != 1 or not isinstance(calls[0], dict)
+            or calls[0].get("type") != "function"
+            or (content not in (None, "") and not (allow_text and isinstance(content, str)))):
+        raise ValidationFailure(Layer.MODEL, "MODEL_TOOL_CALL_INVALID")
+    function = calls[0].get("function")
+    if (not isinstance(function, dict) or function.get("name") != name
+            or not isinstance(function.get("arguments"), str)):
+        raise ValidationFailure(Layer.MODEL, "MODEL_TOOL_CALL_INVALID")
+    return function["arguments"]
 
 
 class ModelSettings(StrictModel):
@@ -128,6 +147,8 @@ class ModelSettings(StrictModel):
     base_url: str = Field(repr=False)
     api_key: SecretStr = Field(repr=False)
     protocol: Literal["openai_compatible", "chatecnu"] = "openai_compatible"
+    structured_output: Literal["json_schema", "tool_auto"] = "json_schema"
+    agent_temperature: Literal["zero", "provider_default"] = "zero"
     timeout: float = Field(default=30.0, gt=0, le=MAX_MODEL_TIMEOUT)
     # A per-call window and a per-run transport total. The *authority* to spend is the
     # project's ExecutionBudget; these bounds only keep a request inside a real model context
@@ -141,6 +162,12 @@ class ModelSettings(StrictModel):
     @property
     def audit_model_name(self) -> str | None:
         return self.model if self.api_key.get_secret_value() not in self.model else None
+
+    @model_validator(mode="after")
+    def structured_output_protocol(self):
+        if self.structured_output == "tool_auto" and self.protocol != "openai_compatible":
+            raise ValueError("Tool-based structured output requires Chat Completions compatibility")
+        return self
 
     @field_validator("base_url")
     @classmethod
@@ -167,6 +194,8 @@ class ModelSettings(StrictModel):
         return cls(model=env.get("AGENTTEST_MODEL", ""), base_url=base,
                    protocol="chatecnu" if urlsplit(base).hostname == "chat.ecnu.edu.cn"
                    else "openai_compatible",
+                   structured_output=env.get("AGENTTEST_STRUCTURED_OUTPUT", "json_schema"),
+                   agent_temperature=env.get("AGENTTEST_AGENT_TEMPERATURE", "zero"),
                    timeout=model_timeout(env.get("AGENTTEST_MODEL_TIMEOUT")),
                    api_key=env.get("OPENAI_API_KEY", ""))
 
@@ -665,6 +694,17 @@ class OpenAICompatiblePlanner:
             payload["temperature"] = 0
         else:
             added_items = _complete_empty_array_items(schema)
+        if settings.structured_output == "tool_auto":
+            payload.pop("response_format")
+            keys = ", ".join(schema.get("required", ()))
+            payload.update(tools=[dict(type="function", function=dict(
+                name=STRUCTURED_OUTPUT_TOOL, strict=True, parameters=schema,
+                description=f"Submit the complete proposal. Required top-level fields: {keys}."))],
+                tool_choice="auto", parallel_tool_calls=False)
+            payload["messages"][0]["content"] += (
+                "\nCall submit_structured_output exactly once with the JSON proposal as its "
+                "arguments. Any requested explanation belongs only in its named argument field. "
+                "Use the schema's exact field names. Return no text or Markdown.")
         encoded = json.dumps(payload, ensure_ascii=False, separators=separators).encode()
         input_limit = min(settings.max_input_tokens,
                           settings.max_total_tokens - settings.max_output_tokens)
@@ -762,6 +802,10 @@ class OpenAICompatiblePlanner:
         return result
 
     def _message_content(self, choice: dict) -> str:
+        if self._settings.structured_output == "tool_auto":
+            # Some relays send assistant text alongside the call. Only the declared
+            # function arguments reach the strict JSON and product validators.
+            return structured_tool_arguments(choice, STRUCTURED_OUTPUT_TOOL, allow_text=True)
         if choice["finish_reason"] != "stop" or choice["message"].get("tool_calls"):
             raise ValidationFailure(Layer.MODEL, "MODEL_CHOICE_INVALID")
         return choice["message"]["content"]

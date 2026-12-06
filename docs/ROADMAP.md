@@ -121,6 +121,7 @@ flowchart LR
 - **R1 与 E1。** 浏览器已从已通过任务保存资产、批量复测并下载 pytest，正常、业务故障及漂移三臂按原断言核对。Eval v2 已承接 E1 隔离开发评测。正式留出需独立审核。[R1](regression-assets-and-ci-r1.md) · [E1](e1-product-evaluation-plan.md)
 - **E2 与小规模复验。** E1 的位置级预算误停和 Focus 格式失败优先处理。闭合 Focus 候选复用既有 C1.1 编译成果和原文见证，按项目启用且默认关闭。下一步冻结一次独立研发批次，补 ecnu-plus、审批和生命周期、故障调查及两条付费模型的原生工具往返，再按实测瓶颈推进综合交付。[E2](e2-focus-and-evaluation-scheduling.md)
 - **E3 实测与交付方向。** 五个研发位置补齐 ecnu-plus 的紧凑 Focus、ECNU 生命周期及缺陷调查、GPT 原生工具回执。已修复只读探测报告的任务归属并通过离线重放。下一步补 Claude 的严格结构化往返及两个付费配置的实际 Design 证据。任务完成、业务断言、安全、费用与延迟独立度量。[E3](e3-completion-first-evaluation.md)
+- **E4 OSS 产品验证。** 复用一个 Deep Agents 运行时，Claude 实测通过 Focus 和原生工具回执，付费模型的 Design 通过证据仍待补齐。实际 Vikunja 验证了全目录子契约、真实版本断言、审批后同资源清理、注入故障调查、回归资产导出和无模型复跑。复杂发布仍按独立门槛。下一步依据现有证据处理付费中转未决调用，然后选择有真实设计输入的窄任务复验。[E4](e4-multi-model-and-product-validation.md)
 - **验收与停点。** 复现从接入到规划、审批、调查、报告、资产再运行的已支持流程。报告未覆盖领域和实际代价，达到当前交付范围即收尾；缺独立证据的能力维持实验。暂缓无需求的大规模部署、迁移存储和重复内核。[演示基线](product-demo-and-delivery-baseline.md) · [回归资产](regression-export.md)
 
 ## 尚待评估的技术

@@ -2,6 +2,14 @@
 
 长期产品定位、架构决策和阶段依赖见 [AgentTest 长期开发路线图](ROADMAP.md)。本页记录实际交付和验证结果。历史条目中的 `.eduwork/` 指本地归档。
 
+## 2026-12-06 · E4 多模型兼容与综合产品验证
+
+- E3 的 `dd86eb4` 已推送，远端 CI **7/7**。E3 原真实结果与 GPT 修复后的独立离线重放保留在各自归档。[E3 Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47508148319) · [E3 Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47508148294)
+- 现有 Chat Completions 适配器支持显式单工具结构化提案与供应商默认温度。Claude 已通过真实 Focus 及原生工具往返，7/8 回执匹配。三次 Design 由本地严格校验拒绝。GPT 实测先出现 Focus 字段缺失及 Schema 400，切换工具提案后遇到 502，当前批次付费共享组因未知用量停机。[E4 多模型与费用证据](e4-multi-model-and-product-validation.md#付费配置的真实停点)
+- 实际 Vikunja 2.8.0 通过 Web 接入全量目录 209 个操作并选择子契约，匿名版本断言通过。生命周期从重复的 5 个请求收敛到 `201 → 200 → 204 → 404`，同资源清理已登记，整任务仍有主体见证缺口。标题注入故障由原断言检出并经只读复查，独立外部账号的 403 对照通过。[E4 OSS 演示](e4-multi-model-and-product-validation.md#vikunja-web-环境与生命周期修复)
+- Web 从真实通过报告导出回归，关闭模型后再次运行固定测试，1 项通过、1 次真实只读请求、0 模型调用。E4 已知 262,756 tokens，付费 502 的用量仍为 UNKNOWN。[E4 用量与固定复跑](e4-multi-model-and-product-validation.md#真实调用与费用)
+- 定向测试 152 项通过，随后跨路径生命周期与原规划 IR 再验 56 项通过。复杂发布仍按原 4/5 门槛，P3-B2.8 仍为 0/5、NO-GO，独立人工审核为 0。下一检查点是核对付费中转的未决调用，在确需生成合法输入的窄任务上补齐 GPT 与 Claude 的通过型 Design 证据。
+
 ## 2026-12-05 · E3 任务完成优先的真实模型复验
 
 - E2 单独提交 `75a4055` 推送到 `origin/master`，对应远端 CI **7/7**。长期开发、模型使用和逐批保留历史用量的授权已写入 AGENTS.md。[Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47504407543) · [Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47504407541)

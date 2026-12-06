@@ -64,7 +64,7 @@ def prepare_protocol(suite, root, *, review_lock=None, model=None, endpoint=None
         "review_lock_sha256": lock_digest, "trusted_inputs": inputs,
         "model": model, "endpoint_sha256": fingerprint(endpoint.rstrip("/")) if endpoint else None,
         "model_config": public_model_config(settings) if model and endpoint else None,
-        "generation": {"retries": 0, "response_format": "json_schema",
+        "generation": {"retries": 0, "response_format": settings.structured_output,
                        "temperature": 0 if settings.protocol == "chatecnu" else None,
                        "thinking": "disabled" if settings.protocol == "chatecnu" else None},
         "per_group": {"max_calls": max_calls, "max_total_tokens": max_total_tokens,

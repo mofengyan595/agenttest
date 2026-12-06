@@ -36,7 +36,11 @@ def public_model_config(settings: ModelSettings) -> dict:
             "max_input_tokens": settings.max_input_tokens,
             "max_output_tokens": settings.max_output_tokens,
             "max_total_tokens": settings.max_total_tokens,
-            "max_response_bytes": settings.max_response_bytes}
+            "max_response_bytes": settings.max_response_bytes,
+            **({"structured_output": settings.structured_output}
+               if settings.structured_output != "json_schema" else {}),
+            **({"agent_temperature": settings.agent_temperature}
+               if settings.agent_temperature != "zero" else {})}
 
 
 class EvaluationFreeze:
@@ -58,7 +62,7 @@ class EvaluationFreeze:
             "generation": {"retry_count": 0, "serial": True,
                            "temperature": 0 if settings.protocol == "chatecnu" else None,
                            "thinking": "disabled" if settings.protocol == "chatecnu" else None,
-                           "response_format": "json_schema"},
+                           "response_format": settings.structured_output},
             "max_live_calls": max_calls, "max_total_tokens": max_tokens,
             "python": sys.version.split()[0],
             "dependencies": {name: _version(name) for name in

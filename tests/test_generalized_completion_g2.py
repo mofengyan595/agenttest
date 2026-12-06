@@ -11,6 +11,7 @@ from agenttest.dsl import ArgumentBinding, Scenario
 from agenttest.executor import Executor
 from agenttest.generic_intake import GenericSetup, build_generic_project
 from agenttest.lifecycle import lifecycle_plan
+from agenttest.planning_ir import build_planning_ir
 from agenttest.product_design import design_groups
 from agenttest.product_focus import FocusSelection
 from agenttest.product_preconditions import precondition_report
@@ -416,3 +417,30 @@ def test_cross_path_approval_controls(lab, variant):
         plan.steps[-2:] = [gone, plan.steps[-2]]
     with pytest.raises(ValueError, match="LIFECYCLE_"):
         lifecycle_plan(project.contract, project.target, plan, project.registry)
+
+
+def test_explicit_cross_path_absence_is_the_single_readback(lab):
+    project, _ = fixture_project(lab)
+    _, _, create, read, delete = lab["names"]
+    owner, _ = lab["roles"]
+    task = f"创建条目，读取这条条目，删除这条条目，再读取这条条目应返回 HTTP {lab['code']}"
+    atoms = request_atoms(task)
+    requirements = [dict(source_id=atom["source_id"], source_quote=atom["text"],
+                         disposition="required", actions=[dict(operation_id=operation, role=owner)],
+                         same_resource=([dict(producer=create, consumer=operation)]
+                                        if operation != create else []))
+                    for atom, operation in zip(atoms, (create, read, delete, read), strict=True)]
+    ir = build_planning_ir(requirements, atoms,
+        operations=[dict(id=op.operation_id, path=op.path, method=op.method)
+                    for op in project.contract.operations],
+        policies=[policy.model_dump() for policy in project.registry.definitions()],
+        target_lifecycles=[rule.model_dump() for rule in project.target.resource_lifecycles],
+        read_operations={read})
+    assert not ir.ambiguities
+    ordered_operations = [ir.instance(identity).operation_id for identity in ir.order]
+    assert ordered_operations == [create, read, delete, read]
+    absence, = [item for item in ir.instances if item.phase == "VERIFY_ABSENT"]
+    assert absence.source_id == atoms[-1]["source_id"]
+    assert [assertion.statuses for assertion in absence.assertions] == [[lab["code"]]]
+    binding, = absence.arguments
+    assert (binding.from_instance, binding.select) == (ir.order[0], lab["selector"])

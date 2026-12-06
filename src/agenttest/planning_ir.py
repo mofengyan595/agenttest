@@ -684,7 +684,8 @@ def build_planning_ir(requirements, atoms, *, operations, policies,
         resources.append(handle)
         producer.resource_id = handle.resource_id
         consumers = [item for item in instances
-                     if _consumes_resource(item, producer, operations, rule)]
+                     if _consumes_resource(item, producer, operations, rule, policies,
+                                           by_source.get(item.source_id) or {})]
         consumers_by_handle[handle.resource_id] = consumers
         for consumer in consumers:
             consumer.resource_id = handle.resource_id
@@ -1178,7 +1179,7 @@ def _approved_absence_policy(policies, read_ops, deletion, producer, handle, *, 
     return approved[0] if len(approved) == 1 else None
 
 
-def _consumes_resource(instance, producer, operations, rule):
+def _consumes_resource(instance, producer, operations, rule, policies, requirement):
     """A call on the created resource's path, not a same-named operation."""
     if instance.operation_id == rule["delete_operation"]:
         return True
@@ -1186,9 +1187,30 @@ def _consumes_resource(instance, producer, operations, rule):
     create = operations.get(producer.operation_id)
     if not operation or not create:
         return False
-    return (operation.get("method") in {"GET", "HEAD", "PATCH", "PUT", "DELETE"}
-            and operation.get("path") ==
-            create.get("path", "").rstrip("/") + "/{" + rule["path_parameter"] + "}")
+    if (operation.get("method") in {"GET", "HEAD", "PATCH", "PUT", "DELETE"}
+            and operation.get("path") == create.get("path", "").rstrip("/")
+            + "/{" + rule["path_parameter"] + "}"):
+        return True
+    # Cross-path reads need both the original requirement's same-resource witness
+    # and a matching approved path binding to the producer.
+    if (instance.operation_id == rule.get("read_operation") and operation.get("method") == "GET"
+            and instance.role == producer.role
+            and set(re.findall(r"\{([^{}]+)\}", operation.get("path", "")))
+            == {rule["path_parameter"]} and not requirement.get("existing_resources")
+            and any(link.get("producer") == producer.operation_id
+                    and link.get("consumer") == instance.operation_id
+                    for link in requirement.get("same_resource") or ())):
+        producers = {policy["id"] for policy in _policy_candidates(
+            policies, producer.operation_id, producer.role)}
+        return any(
+            binding.get("source_policy_id") in producers
+            and binding.get("location") == "path_parameters"
+            and binding.get("name") == rule["path_parameter"]
+            and binding.get("source_selector") == rule["id_selector"]
+            for policy in _policy_candidates(policies, instance.operation_id, instance.role)
+            if (policy.get("assertions") or {}).get("reviewed")
+            for binding in policy.get("binding_rules") or ())
+    return False
 
 
 def _phase_for(instance):

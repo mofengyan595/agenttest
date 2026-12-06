@@ -286,8 +286,9 @@ class EcnuxChatModel(BaseChatModel):
             "model": settings.model,
             "messages": messages_to_wire(messages),
             "max_tokens": settings.max_output_tokens,
-            "temperature": 0,
         }
+        if settings.agent_temperature == "zero":
+            payload["temperature"] = 0
         if settings.protocol == "chatecnu":
             payload["thinking"] = {"type": "disabled"}
         if tools:
