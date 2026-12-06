@@ -892,7 +892,7 @@ def textual_order_edge(atom, item, preceding_operations, *, methods=None):
 
 
 ACTION_VERB = re.compile(r'创建|新建|提交|上传|更新|修改|替换|读取|回读|查询|检查|验证|测试|'
-                         r'删除|写入|导出|执行|注册|登录|分析|重试|改为')
+                         r'删除|写入|导出|执行|运行|注册|登录|分析|重试|改为')
 READ_OPERATIONS = re.compile(r'读取|回读|查询|检查')
 
 
@@ -908,10 +908,11 @@ def evidence_fragment(atom):
     confirmation must not become an invented GET.
     """
     text = atom['text']
-    confirmation = (re.search(r'确认|核对|校验', text)
-                    and not re.search(r'(?<!\d)[1-5]\d{2}(?!\d)|字段|条数|等于|一致|'
-                                      r'不存在|无法|失败|返回', text))
-    return ((not ACTION_VERB.search(text) or confirmation)
+    confirmation = re.fullmatch(
+        r'(?:请)?确认(?:已)?(?:创建|新建|删除|提交|上传|更新|修改|关闭|写入|登录|注册|导出)'
+        r'[^，,；;。]{0,24}成功', text)
+    direct_confirmation = re.match(r'(?:(?:请|先|随后|同时|另外|然后|再|最后)\s*)*确认', text)
+    return ((not (ACTION_VERB.search(text) or direct_confirmation) or confirmation)
             and not atom.get('future_only')
             and not atom.get('constraint')
             and not re.search(r'(?<!\d)[1-5]\d{2}(?!\d)', text)

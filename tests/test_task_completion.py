@@ -84,6 +84,21 @@ def criterion(report, identifier):
     return next(row for row in report["criteria"] if row["id"] == identifier)
 
 
+@pytest.mark.parametrize("text", [
+    "检查 readParcel，随后核对发货通知是否送达",
+    "检查 readParcel，确认访问审计记录保存七天",
+    "检查 readParcel，再运行 sendDeliveryNotice",
+    "发版前请完整验收整个项目，另外执行 sendDeliveryNotice",
+])
+def test_an_additional_original_clause_cannot_disappear_when_all_selected_checks_pass(text):
+    project, _ = lifecycle_project()
+    report = evaluate(project, summary_for(project), text, stop=dict(reason="ANSWER"))
+    assert report["checks_passed"] is True
+    assert report["complete"] is False
+    assert report["subject"]["unresolved_sources"] == ["request_2"]
+    assert "APPROVED_SUBJECT_RESOLVED" in report["unmet"]
+
+
 def test_selected_prerelease_keeps_approved_negative_obligations():
     from types import SimpleNamespace
 

@@ -288,8 +288,9 @@ def install_task_api(app, service):
                 replace_pending=payload.replace_pending)
             return enabled().task_view(result)
         except TaskConflict as exc:
-            if str(exc) == "TASK_CATALOG_LIMIT":
-                raise HTTPException(409, detail={"code": "TASK_CATALOG_LIMIT"}) from None
+            code = str(exc)
+            if code in {"TASK_CATALOG_LIMIT", "HITL_DURABLE_AGENT_REQUIRED"}:
+                raise HTTPException(409, detail={"code": code}) from None
             raise HTTPException(409, "Task submission or context conflict") from None
         except (ValueError, OSError):
             raise HTTPException(422, "Project or task requires review") from None

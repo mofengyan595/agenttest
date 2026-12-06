@@ -47,13 +47,13 @@ def test_a_terse_focus_rejection_still_gets_an_actionable_repair_payload():
     assert detail["requirement_keys"] == ["request_1"]
 
 
-def service(root, model):
+def service(root, model, *, environ=None):
     # Model-designed cases execute through the optional shared LangGraph workflow.
     pytest.importorskip("langgraph")
     return TaskService({}, TaskStore(root / "tasks.sqlite3"), ReportStore(root / "reports"),
         lambda _: None, designer_factory=lambda _: DesignModel(settings(),
             transport=httpx.MockTransport(model), profile="generic"), generic_intake=True,
-        environ={}, model_status=lambda: "CONFIGURED_MODEL")
+        environ=environ or {}, model_status=lambda: "CONFIGURED_MODEL")
 
 
 async def finished(svc, row):
@@ -342,6 +342,64 @@ asyncio.run(svc.submit("operator", project_id, "", submission))
         done = await finished(reopened, initial)
         assert done["status"] == "FINISHED" and done["summary"]["complete"], done
         assert len(models) == len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_product_approval_without_durability_stops_before_model_or_http(
+        tmp_path, monkeypatch):
+    def refused(*args, **kwargs):
+        pytest.fail("Missing durable approval must stop before transport")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", refused)
+    svc = service(tmp_path, refused, environ={"AGENTTEST_HITL": "1"})
+    try:
+        proj, setup = project()
+        saved = svc.intake.save(IntakeInput(name="审批配置", document=proj.document.decode(),
+                                           generic=setup, confirmed=True), "operator")
+        row = await svc.submit("operator", saved["id"], "创建任务", uuid4().hex)
+        done = await finished(svc, row)
+        assert done["status"] == "INTERRUPTED"
+        assert done["summary"]["failure_detail"] == "HITL_DURABLE_AGENT_REQUIRED"
+        assert done["summary"]["context_usage"]["requests"] == 0
+        assert done["summary"]["context_usage"]["model_calls"] == 0
+    finally:
+        await svc.close()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_product_keeps_an_unresolved_original_clause(tmp_path, monkeypatch):
+    sent = []
+    plan = dict(title="检查状态", kind="normal", plan=dict(name="status", steps=[dict(
+        id="read", operation_id="getState", policy_id="web_rule_1", role=None, arguments=[])]))
+
+    def model(_request):
+        return response(dict(interpretation="检查接口状态", cases=[plan],
+                             questions=[], not_covered=[]))
+
+    def target(request):
+        sent.append(request)
+        return httpx.Response(200, json=dict(state="ready"))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **_: httpx.MockTransport(target))
+    document = json.dumps(dict(openapi="3.0.3", info=dict(title="State", version="1"), paths={
+        "/state": {"get": dict(operationId="getState",
+                               responses={"200": dict(description="ok")})}}))
+    setup = GenericSetup.model_validate(dict(base_url="http://127.0.0.1:18998", assisted=True,
+        isolated_confirmed=True, operations=[dict(operation_id="getState", alias="查看状态",
+            statuses=[200])]))
+    svc = service(tmp_path, model)
+    try:
+        saved = svc.intake.save(IntakeInput(name="状态系统", document=document, generic=setup,
+                                           confirmed=True), "operator")
+        row = await svc.submit("operator", saved["id"],
+                               "检查 getState，随后核对发货通知是否送达", uuid4().hex)
+        done = await finished(svc, row)
+        assert done["status"] == "FINISHED" and done["summary"]["checks_passed"], done
+        assert len(sent) == 1
+        assert done["summary"]["complete"] is False
+        assert done["summary"]["unresolved_request_sources"] == ["request_2"]
+    finally:
+        await svc.close()
 
 
 @pytest.mark.asyncio

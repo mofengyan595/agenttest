@@ -23,9 +23,18 @@ class ReviewDecision(StrictModel):
 
 
 def configuration(environ):
-    if environ.get("AGENTTEST_HITL") != "1":
+    enabled = environ.get("AGENTTEST_HITL", "").strip()
+    operations = tuple(sorted(set(environ.get("AGENTTEST_HITL_OPERATIONS", "").split())))
+    if enabled not in {"", "0", "1"} or (operations and enabled != "1"):
+        raise ValueError("HITL_CONFIGURATION_INVALID")
+    if enabled != "1":
         return None
-    return tuple(sorted(set(environ.get("AGENTTEST_HITL_OPERATIONS", "").split())))
+    return operations
+
+
+def operation_requires_review(operation_id, method, selected):
+    return selected is not None and (operation_id in selected if selected
+                                     else method not in READ_METHODS)
 
 
 def group_operations(project, scenarios, selected):
@@ -43,8 +52,8 @@ def group_operations(project, scenarios, selected):
                 method=op.method, path=op.path, policy_id=step.policy_id, role=step.role,
                 resource_sha256=fingerprint(step.path_parameters),
                 request_sha256=fingerprint(step.model_dump(mode="json"))))
-    if any((step["operation_id"] in selected if selected else
-            step["method"] not in READ_METHODS) for step in steps):
+    if any(operation_requires_review(step["operation_id"], step["method"], selected)
+           for step in steps):
         return steps
     return None
 

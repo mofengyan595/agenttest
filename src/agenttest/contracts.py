@@ -85,7 +85,15 @@ def _validated_openapi(encoded: bytes, unwrap: bool) -> ContractSummary:
 
 
 def _bounded_tree(document: Any, *, max_nodes=20_000) -> None:
-    count = 0
+    count = size = 0
+
+    def charge(length: int) -> None:
+        nonlocal size
+        size += length
+        if size > MAX_DOCUMENT_BYTES:
+            raise ValidationFailure(
+                Layer.OPENAPI, "OPENAPI_CONTRACT_EXCEEDS_EXPANDED_SIZE_LIMIT",
+                "Contract exceeds expanded size limit")
 
     def walk(value: Any, depth: int, ancestors: set[int]) -> None:
         nonlocal count
@@ -104,22 +112,29 @@ def _bounded_tree(document: Any, *, max_nodes=20_000) -> None:
                 raise ValidationFailure(
                     Layer.OPENAPI, "OPENAPI_DOCUMENT_KEYS_MUST_BE_STRINGS",
                     "Document keys must be strings")
-            for child in value.values() if isinstance(value, dict) else value:
-                walk(child, depth + 1, ancestors)
-        elif not isinstance(value, (str, int, float, bool, type(None))):
-            raise ValidationFailure(
-                Layer.OPENAPI, "OPENAPI_DOCUMENT_MUST_CONTAIN_JSON_COMPATIBLE_VALUES",
-                "Document must contain JSON-compatible values")
+            # Count the expanded JSON form without allocating it. JSON's default ASCII
+            # escaping makes each encoded scalar character one byte.
+            charge(2 + 2 * max(0, len(value) - 1))
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    charge(len(json.dumps(key)) + 2)
+                    walk(child, depth + 1, ancestors)
+            else:
+                for child in value:
+                    walk(child, depth + 1, ancestors)
+        else:
+            if not isinstance(value, (str, int, float, bool, type(None))):
+                raise ValidationFailure(
+                    Layer.OPENAPI, "OPENAPI_DOCUMENT_MUST_CONTAIN_JSON_COMPATIBLE_VALUES",
+                    "Document must contain JSON-compatible values")
+            try:
+                encoded = json.dumps(value, allow_nan=False)
+            except ValueError:
+                raise ValidationFailure(
+                    Layer.OPENAPI, "OPENAPI_DOCUMENT_NONFINITE_NUMBER") from None
+            charge(len(encoded))
 
     walk(document, 0, set())
-    try:
-        size = len(json.dumps(document, allow_nan=False).encode())
-    except ValueError:
-        raise ValidationFailure(Layer.OPENAPI, "OPENAPI_DOCUMENT_NONFINITE_NUMBER") from None
-    if size > MAX_DOCUMENT_BYTES:
-        raise ValidationFailure(
-            Layer.OPENAPI, "OPENAPI_CONTRACT_EXCEEDS_EXPANDED_SIZE_LIMIT",
-            "Contract exceeds expanded size limit")
 
 
 def local_pointer_parts(ref):

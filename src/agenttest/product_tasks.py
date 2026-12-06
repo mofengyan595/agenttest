@@ -1273,6 +1273,13 @@ class ProductTasks:
                 if summary.get("task_completion") is None:
                     # The Deep Agents runtime already published its deterministic criteria;
                     # a legacy screenshot of ``cases`` must never overwrite that verdict.
+                    from agenttest.task_completion import classify_task, subject_scope
+
+                    subject = subject_scope(project, text, classify_task(text)["kind"])
+                    unresolved_sources = subject.get("unresolved_sources", [])
+                    if unresolved_sources:
+                        summary["unresolved_request_sources"] = unresolved_sources
+                        summary.setdefault("reason", "原文仍有子句缺少唯一且已授权的操作见证。")
                     summary["complete"] = bool(summary["cases"]) and all(
                         c.get("outcome") in {"PASS", "ASSERTION_FAILED"}
                         and c.get("executed_steps") == c.get("planned_steps")
@@ -1281,7 +1288,7 @@ class ProductTasks:
                         g.get("status") in {"DESIGNED", "OUTSIDE_FOCUS"} for g in summary["groups"]
                     ) and status_states <= {'PASS', 'ASSERTION_FAILED'} and all(
                         entry['status'] == 'EXECUTED'
-                        for entry in summary.get('data_references', []))
+                        for entry in summary.get('data_references', [])) and not unresolved_sources
                     summary["checks_passed"] = bool(summary["cases"]) and all(
                         c.get("outcome") == "PASS" for c in summary["cases"]
                     ) and status_states <= {'PASS'}

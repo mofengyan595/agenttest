@@ -87,6 +87,8 @@ def test_the_bound_catalogue_must_be_exactly_the_product_tools():
     with pytest.raises(AgentRuntimeUnavailable, match="TOOL_CATALOGUE_NOT_NARROWED"):
         verify_catalogue(agent(*TOOL_NAMES, "run_python"))
     with pytest.raises(AgentRuntimeUnavailable, match="TOOL_CATALOGUE_NOT_NARROWED"):
+        verify_catalogue(agent(*TOOL_NAMES, "execute_approved_test"))
+    with pytest.raises(AgentRuntimeUnavailable, match="TOOL_CATALOGUE_NOT_NARROWED"):
         verify_catalogue(agent("get_contract"))
 
 

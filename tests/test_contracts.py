@@ -43,6 +43,25 @@ def test_invalid_openapi_version() -> None:
         "/api/spec/summary", json={"document": {"openapi": "2.0", "paths": {}}}
     )
     assert response.status_code == 422
+
+
+def test_expanded_size_charges_reused_values_and_json_escaping(monkeypatch):
+    import json
+
+    import pytest
+
+    from agenttest import contracts
+    from agenttest.diagnostics import ValidationFailure
+
+    shared = {"名称": ["展示字段", True, None]}
+    document = {"paths": [shared, shared]}
+    expected = len(json.dumps(document).encode("utf-8"))
+    monkeypatch.setattr(contracts, "MAX_DOCUMENT_BYTES", expected)
+    contracts._bounded_tree(document)
+    monkeypatch.setattr(contracts, "MAX_DOCUMENT_BYTES", expected - 1)
+    with pytest.raises(ValidationFailure) as exc:
+        contracts._bounded_tree(document)
+    assert exc.value.diagnostic.code == "OPENAPI_CONTRACT_EXCEEDS_EXPANDED_SIZE_LIMIT"
 def test_identical_documents_reuse_validation_but_mutations_do_not_cross_callers(monkeypatch):
     import json
 

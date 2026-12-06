@@ -423,6 +423,44 @@ async def test_catalog_limit_explains_rejection_and_preserves_pending_history(tm
         await svc.close()
 
 
+@pytest.mark.parametrize("environment", [
+    {"AGENTTEST_HITL_OPERATIONS": "openTicket"},
+    {"AGENTTEST_HITL": "0", "AGENTTEST_HITL_OPERATIONS": "openTicket"},
+    {"AGENTTEST_HITL": "enabled"},
+])
+def test_invalid_approval_configuration_is_rejected_before_leasing(tmp_path, environment):
+    db = TaskStore(tmp_path / "tasks.sqlite3")
+    with pytest.raises(ValueError, match="HITL_CONFIGURATION_INVALID"):
+        TaskService({}, db, ReportStore(tmp_path / "reports"), lambda _: None,
+                    environ=environment)
+    assert not db.path.with_suffix(".service.lock").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", ["", "openTicket"])
+async def test_the_legacy_workspace_cannot_schedule_an_operation_requiring_hitl(tmp_path, selected):
+    svc = TaskService({"tickets": EXAMPLES / "tickets/registered.project.json"},
+        TaskStore(tmp_path / "tasks.sqlite3"), ReportStore(tmp_path / "reports"),
+        lambda _: pytest.fail("Approval must be checked before calling the planner"),
+        synthetic=True, environ=dict(AGENTTEST_HITL="1", AGENTTEST_HITL_OPERATIONS=selected,
+            AGENTTEST_DURABLE_EXECUTION="1", AGENTTEST_DURABLE_TARGET_EPOCH="test"))
+    try:
+        app = create_app(svc.reports.root, task_service=svc)
+        transport = httpx.ASGITransport(app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport,
+                                    base_url="http://127.0.0.1:8000") as client:
+            session = await client.get("/api/task-session")
+            response = await client.post("/api/tasks", json=dict(project_id="tickets",
+                user_task="创建工单", submission_id=uuid4().hex),
+                headers={"x-agenttest-csrf": session.json()["csrf_token"]})
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "HITL_DURABLE_AGENT_REQUIRED"
+            assert (await client.get("/api/tasks")).json()["tasks"] == []
+            assert not svc._workers
+    finally:
+        await svc.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("separate_catalog", [False, True])
 async def test_task_reports_are_excluded_from_the_public_catalog_and_require_owner(

@@ -10,7 +10,7 @@ from agenttest.goal_cli import synthetic_runtime
 from agenttest.goal_derivation import derive_goal
 from agenttest.goal_runtime import run_goal
 from agenttest.goal_suite import BudgetPlanner, BudgetTransport, SuiteLedger, build_suite, run_suite
-from agenttest.human_review import UNKNOWN, HumanReviews, configuration
+from agenttest.human_review import UNKNOWN, HumanReviews, configuration, operation_requires_review
 from agenttest.model_timing import ModelCancellation
 from agenttest.planner_input import validate_user_task
 from agenttest.project_goals import RegisteredProject, check_goal_credentials, load_goal_project
@@ -47,6 +47,9 @@ class TaskService:
             if load_goal_project(path).registration.id != key:
                 raise ValueError("PROJECT_REGISTRATION_ID_MISMATCH")
         self.db, self.reports, self.planner_factory = db, reports, planner_factory
+        self.environ = dict(os.environ if environ is None else environ)
+        self.durable_execution = self.environ.get("AGENTTEST_DURABLE_EXECUTION") == "1"
+        self.hitl = configuration(self.environ)
         self._lease = ServiceLease(db.path.with_suffix(".service.lock"))
         self._pending_admissions = self.db.interrupt_unfinished(recover_admissions=True)
         self.synthetic = synthetic
@@ -60,9 +63,6 @@ class TaskService:
         # deployment did not configure it and AUTO resolves to the deterministic round.
         self.agent_model_factory = agent_model_factory
         self.private_input_guard = private_input_guard or (lambda _: False)
-        self.environ = dict(os.environ if environ is None else environ)
-        self.durable_execution = self.environ.get("AGENTTEST_DURABLE_EXECUTION") == "1"
-        self.hitl = configuration(self.environ)
         self.reviews = HumanReviews(db)
         self.durable_resumes = {}
         self._inputs, self._workers = {}, {}
@@ -130,6 +130,15 @@ class TaskService:
     def project_list(self):
         return self.intake.registered() + self.intake.list()
 
+    def _check_legacy_approval(self, project):
+        """The legacy workspace workflow has no per-operation approval checkpoint."""
+        if self.hitl is not None and any(
+            operation.operation_id in project.target.allowed_operations
+            and operation_requires_review(operation.operation_id, operation.method, self.hitl)
+            for operation in project.contract.operations
+        ):
+            raise TaskConflict("HITL_DURABLE_AGENT_REQUIRED")
+
     async def submit(self, owner, project_id, text, submission, *, suite=False, parent=None,
                      replace_pending=False):
         if self._shutting_down or len(self._workers) >= 8:
@@ -154,6 +163,7 @@ class TaskService:
             vault.close()
         if project.target.business_scenario == "web_contract_v2":
             return await self.product.submit(owner, project, text, submission, parent)
+        self._check_legacy_approval(project)
         shared = None
         if parent:
             previous = self.db.get(parent, owner)
@@ -256,6 +266,7 @@ class TaskService:
                     self.db.transition(task_id, owner, "RUNNING", "NEEDS_REVIEW",
                                        summary=dict(reason="PROJECT_VERSION_CHANGED_RECHECK_REQUIRED"))
                     return
+                self._check_legacy_approval(project)
 
                 def guard():
                     if self.project(project_id).identity() != row["project_identity"]:

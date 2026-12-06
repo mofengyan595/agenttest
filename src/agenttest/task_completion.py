@@ -265,8 +265,6 @@ def approved_scope_sources(project, atoms):
     """Match operator-approved labels to exact original clauses, independently of Focus."""
     goals = [goal for goal in getattr(getattr(project, "catalog", None), "goals", ())
              if goal.scope_aliases]
-    if not goals:
-        return {}
     policies = _policies(project)
     aliases = {}
     for goal in goals:
@@ -274,8 +272,6 @@ def approved_scope_sources(project, atoms):
             operation_id = policies[goal.policy_id].operation_id
             for alias in goal.scope_aliases:
                 aliases.setdefault(alias.casefold(), set()).add(operation_id)
-    if not aliases:
-        return {}
     witnesses = {}
     for atom in atoms:
         if atom["future_only"] or atom["constraint"]:
@@ -422,15 +418,6 @@ def subject_scope(project, text: str, kind: str) -> dict:
             cues.extend(matched)
     original = text or ""
     lexical = _named_operations(allowed, original)
-    if (kind == PRE_RELEASE and not lexical and _FULL_PROJECT_RELEASE.search(original)
-            and not _LIMITED_RELEASE.search(original)):
-        from agenttest.product_obligations import approved_project_scope
-
-        scope = approved_project_scope(project)
-        return dict(operations=sorted({row["operation_id"] for row in scope}),
-                    policy_ids=sorted({row["policy_id"] for row in scope}),
-                    basis="原文明确要求完整上线前检查", cues=sorted(set(cues)),
-                    resolved=bool(scope), bounded=True, whole_project=True)
     from agenttest.request_requirements import evidence_fragment, request_atoms
 
     atoms = request_atoms(original)
@@ -445,6 +432,21 @@ def subject_scope(project, text: str, kind: str) -> dict:
                     basis="原文中的批准术语有歧义或引用未授权操作", unresolved_sources=problems)
     active = [atom for atom in atoms if not atom["future_only"] and not atom["constraint"]
               and not evidence_fragment(atom)]
+    if (kind == PRE_RELEASE and not lexical and _FULL_PROJECT_RELEASE.search(original)
+            and not _LIMITED_RELEASE.search(original)):
+        from agenttest.product_obligations import approved_project_scope
+
+        scope = approved_project_scope(project)
+        unresolved = [atom["source_id"] for atom in active
+                      if atom["source_id"] not in witnesses
+                      and not _FULL_PROJECT_RELEASE.search(atom["text"])
+                      and not _RELEASE_TIMING.fullmatch(atom["text"])
+                      and not is_variant_scope_clause(atom["text"])]
+        return dict(operations=sorted({row["operation_id"] for row in scope}),
+                    policy_ids=sorted({row["policy_id"] for row in scope}),
+                    basis="原文明确要求完整上线前检查", cues=sorted(set(cues)),
+                    resolved=bool(scope), bounded=True, whole_project=True,
+                    **({"unresolved_sources": unresolved} if unresolved else {}))
     approved_alias = any(row["approved_alias"] for row in witnesses.values())
     scoped = bool(approved_alias and witnessed and active
                   and all(atom["source_id"] in witnesses for atom in active))
@@ -536,8 +538,9 @@ def subject_scope(project, text: str, kind: str) -> dict:
     subject_operations |= {policies[identifier].operation_id for identifier in policy_ids
                            if identifier in policies}
     resolved = bool(subject_operations and policy_ids)
-    unresolved_sources = [atom["source_id"] for atom in active
-                          if atom["source_id"] not in witnesses] if approved_alias else []
+    unresolved_sources = ([atom["source_id"] for atom in active
+                           if atom["source_id"] not in witnesses]
+                          if approved_alias or lexical else [])
     return dict(operations=sorted(subject_operations), policy_ids=sorted(policy_ids),
                 basis=basis, cues=sorted(set(cues)), resolved=resolved, bounded=bounded,
                 **({"source_operations": witnesses} if scoped else {}),

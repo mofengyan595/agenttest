@@ -352,6 +352,7 @@ export async function call<T>(
     if (response.status === 409 && code) {
       const conflicts: Record<string, string> = {
         TASK_CATALOG_LIMIT: "本工作区已达到任务容量上限。可继续查看和恢复已有任务。",
+        HITL_DURABLE_AGENT_REQUIRED: "该项目涉及需要人工审批的操作，请通过支持持久化审批的项目入口运行。",
         FIXED_BATCH_SELECT_UNIQUE_ASSETS: "请选择 2 到 10 项不同资产。",
         FIXED_BATCH_SINGLE_PROJECT_REQUIRED: "请为同一个项目分别创建批量回归。",
         FIXED_BATCH_REQUEST_BUDGET_EXCEEDED: "所选计划超过该项目的请求预算，请减少资产数量。",
