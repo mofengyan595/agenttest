@@ -931,7 +931,10 @@ async def select_focus(project, model, task_context, *, environ, notes="", timeo
         subject_scope,
     )
 
-    if operation_sources := approved_scope_sources(project, context["request_atoms"]):
+    # Focus's approved-label gate also applies to unaliased clauses in an approved catalogue.
+    # Projects without labels use the normal per-clause witness diagnostics during planning.
+    if operation_sources := approved_scope_sources(
+            project, context["request_atoms"], require_catalog_aliases=True):
         context["approved_scope_sources"] = operation_sources
         text = context["user_task"]
         subject = subject_scope(project, text, classify_task(text)["kind"])

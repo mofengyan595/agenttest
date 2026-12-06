@@ -261,7 +261,7 @@ def _named_operations(operations, text):
     return named
 
 
-def approved_scope_sources(project, atoms):
+def approved_scope_sources(project, atoms, *, require_catalog_aliases=False):
     """Match operator-approved labels to exact original clauses, independently of Focus."""
     goals = [goal for goal in getattr(getattr(project, "catalog", None), "goals", ())
              if goal.scope_aliases]
@@ -272,6 +272,8 @@ def approved_scope_sources(project, atoms):
             operation_id = policies[goal.policy_id].operation_id
             for alias in goal.scope_aliases:
                 aliases.setdefault(alias.casefold(), set()).add(operation_id)
+    if require_catalog_aliases and not aliases:
+        return {}
     witnesses = {}
     for atom in atoms:
         if atom["future_only"] or atom["constraint"]:
