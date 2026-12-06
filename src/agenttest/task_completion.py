@@ -420,10 +420,20 @@ def subject_scope(project, text: str, kind: str) -> dict:
             cues.extend(matched)
     original = text or ""
     lexical = _named_operations(allowed, original)
+    from agenttest.requirement_ledger import explicit_http_statuses
     from agenttest.request_requirements import evidence_fragment, request_atoms
 
     atoms = request_atoms(original)
     witnesses = approved_scope_sources(project, atoms)
+    # A standalone status assertion can inherit the immediately preceding named operation.
+    # The status ledger still requires its own executed assertion for completion.
+    continuations = {}
+    for entry in explicit_http_statuses(original):
+        previous = witnesses.get(entry.get("preceding_source_id"))
+        if (entry["reason"] == "HTTP_STATUS_UNWITNESSED" and previous
+                and not previous["ambiguous"] and len(previous["operations"]) == 1):
+            continuations[entry["source_id"]] = dict(previous, approved_alias=False)
+    witnesses = {**continuations, **witnesses}
     witnessed = {op for row in witnesses.values() for op in row["operations"]}
     approved = {op.operation_id for op in allowed}
     problems = sorted({atom["source_id"] for atom in atoms
