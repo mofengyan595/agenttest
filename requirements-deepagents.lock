@@ -3,16 +3,8 @@
 #
 # The legacy agent extra pins a different LangGraph release and is a separate profile.
 #
-# Install offline from the vendored wheelhouse:
-#   pip install --no-index --find-links .eduwork/wheels --no-deps \
-#       -r requirements-deepagents.lock
-#
-# Why --no-deps: deepagents 0.7.35 also declares the Anthropic and Google GenAI provider
-# packages. AgentTest reaches its gateway through the existing OpenAI-compatible
-# `EcnuxChatModel`, so those providers are dead weight -- and their `google-auth` chain is
-# not in the offline wheelhouse. Omitting them keeps a base install free of the harness and
-# keeps the deployment install reproducible without network access. Every package below is
-# still version-pinned, so a different dependency resolution cannot silently change behaviour.
+# The versioned demo targets require schema parity with their frozen OpenAPI contracts.
+fastapi==0.162.4
 deepagents==0.7.35
 langchain==1.4.10
 langchain-core==1.7.7
