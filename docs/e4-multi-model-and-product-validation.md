@@ -8,7 +8,7 @@ E3 的 HTTP 200 回包把 Focus JSON 放进 Markdown 围栏，导致严格解码
 
 Claude 原生 API 提供 JSON 格式输出和 strict tools，LangChain 也有基于工具的结构化策略。本机配置接入的是 Chat Completions 中转。先用无业务数据的同一个 Schema 做两次定向探测。强制函数选择返回 HTTP 400，明确要求 `auto` 或 `none`，无可核对用量或扣费回执。`auto` 搭配单个 strict 工具声明返回 HTTP 200，恰好一个匹配函数调用、无额外正文，参数经本地逐字段核对，已知 222 输入、106 输出 tokens，按基础费率估算 $0.0009024。原回包分别位于 `.eduwork/e4-carrier-probe-dec05/` 和 `.eduwork/e4-carrier-auto-dec05/`。[Claude 结构化输出](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) · [LangChain 结构化输出](https://docs.langchain.com/oss/python/langchain/structured-output) · [Chat Completions 函数约定](https://developers.openai.com/api/docs/guides/function-calling)
 
-实现复用现有 Chat Completions 适配器与原生提案解包。在显式 `tool_auto` 配置下，把同一份严格 Schema 装入单个函数声明。函数参数继续经过原严格 JSON 解码、Schema、Focus 来源和 Design 策略校验。结构化提案与 Agent 的实际工具调用分别记录。沿用 Focus 的一次有界重新生成，已知用量的格式错误会携带原 Scope 与简短格式反馈，仍按原批准范围验证。默认配置、学校专用协议及历史冻结清单保持原语义。[配置说明](model-configuration.md#e4-chat-completions-兼容配置)
+实现复用现有 Chat Completions 适配器与原生提案解包。在显式 `tool_auto` 配置下，把同一份严格 Schema 装入单个函数声明。函数参数继续经过原严格 JSON 解码、产品结构校验、Focus 来源和 Design 策略校验。结构化提案与 Agent 的实际工具调用分别记录。沿用 Focus 的一次有界重新生成，已知用量的格式错误会携带原 Scope 与简短格式反馈，仍按原批准范围验证。默认配置、学校专用协议及历史冻结清单保持原语义。[配置说明](model-configuration.md#e4-chat-completions-兼容配置)
 
 首次 Vikunja 四子句任务中，Claude 先返回只有正文的回复，再返回包含函数参数和附加正文的回复。工具参数也未遵守现有嵌套字段。E4 拒绝正文作为提案，只解析唯一匹配的工具参数。工具声明引用同一 Schema 的顶层必填字段，普通 Focus 的形状诊断也从同一个字段集合生成重试提示。Claude 在三子句新位置收到一次纠错后通过 Focus 校验，首个 Agent 请求随即因显式 `temperature` 被中转以 HTTP 400 拒绝。这是独立于结构化提案的参数限制，现有 Agent 适配器增加显式使用供应商默认采样设置的选项。
 
@@ -32,6 +32,8 @@ Web 保存了真实版本回归包。首个浏览器脚本误用至少选择两�
 
 - Claude 使用供应商默认温度后，在正常 Web 任务中通过 Focus。有 8 个原生工具调用，7 个有后续同 ID 回执，含 `get_test_scope`、`get_contract`、`get_approved_policies` 和 `run_test_group`。Design 使用相同的严格工具提案。两次绑定设计要求 `inputs={}`，中转回包给了自拟输入及绑定，本地以 `DESIGN_INSTANCE_INPUTS_INVALID` 拒绝。第三次原流程补测的资源写槽位被 `DESIGN_RESOURCE_SLOT_INVALID` 拒绝，业务请求为零。收到真实 Design 回包和拒绝证据，尚无通过验证的真实 Design。
 - GPT 首次完整生命周期 Focus 先漏掉 `interpretation`，纠错又换成 `understanding`。另一位置返回 `invalid_json_schema`，中转在 HTTP 400 拒绝请求。显式切换为原有 Schema 的单工具提案后，中转返回 HTTP 502，内层代码 `invalid_function_parameters`，公开消息表示上游暂时不可用。该次无可信用量、无供应商请求 ID，账本保留 `UNKNOWN`。本批付费共享组停机，后续 ECNU 独立网关和无模型复跑继续适用各自门禁。GPT 本轮取得拒绝证据，真实 Design 仍待验证。
+
+用 JSON Schema Draft 2020-12 冷核对实发声明，Claude 和 GPT 的记录均通过声明语法检查。Claude 产品通过的 Focus 仍偏离发送的 Schema，固定输入操作额外携带 `existing_resource:false`，本地原兼容规则允许该字段，授权、身份和来源仍走原校验。这项结果证明产品 Focus 被接受和真实工具往返，不证明中转落实了 `strict:true`。Claude 的 Design 参数冷核对分别证实空 `inputs` 有额外属性，以及资源计划分支不符合 `anyOf`。
 
 最小后续用例应让 Design 实际选择已批准的输入，例如让模型为隔离任务生成合法标题，再绑定读取和清理本次资源。付费共享组须先取得 502 对应调用的状态证据。E4 的范围理解、工具回执、Design 验证和业务完成分别计数。
 
@@ -62,6 +64,6 @@ E4 合计 65 次模型 HTTP 派发，61 次回有可信用量，已知 262,756 t
 
 本地 `.eduwork/e4-web-live-r3-dec05/` 保留首次 Web 产品轨迹，`e4-web-live-r4-dec05/` 保留 Claude Focus 通过及采样参数拒绝，`e4-web-live-r5-dec06/` 保留生命周期、版本及缺陷调查，`e4-paid-live-r7-dec06/` 保留 Claude 工具回执、Design 拒绝和 GPT 502，`e4-asset-live-r8-dec06/` 保留资产、固定复跑和独立网关准入证据。每处使用独立目录。模型请求摘要、回包、可信用量、批准证据、任务报告与目标观察保留在本地，提交只包含代码、测试和文档。
 
-本机定向 152 项通过，覆盖严格 JSON 函数参数、路径身份、产品 Focus、模型冻结和协议。最终跨路径绑定收紧后，Planning IR 和 G2 定向再验 56 项通过，Ruff 和差异空白检查通过。
+本机定向 152 项通过，覆盖严格 JSON 函数参数、路径身份、产品 Focus、模型冻结和协议。最终跨路径绑定收紧后，Planning IR 和 G2 定向再验 56 项通过，Ruff 和差异空白检查通过。E3 原始五个位置和 GPT 离线重放共六份归档通过冷审。
 
 历史与本轮真实失败分别归档。独立人工审核为 0。E1、E3 和 G1/G2 原评分保持记录，P3-B2.8 仍为 0/5、NO-GO，复杂自主发布门槛仍为 4/5。
