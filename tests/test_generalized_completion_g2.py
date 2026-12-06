@@ -151,7 +151,8 @@ def fixture_project(lab, *, semantics="soft_delete", shared=False):
                         dict(statuses=[lab["code"]], rule="Approved absence after deletion")
                     ],
                 ),
-                item(5, delete, 204, role=owner, arguments=[by_creation]),
+                item(5, delete, 204, role=owner, arguments=[by_creation],
+                     scope_aliases=["删除这条条目"]),
             ],
             resource_lifecycles=[
                 dict(
@@ -391,6 +392,39 @@ async def test_cross_path_cleanup_requires_actual_readback(tmp_path, lab, varian
     if variant == "unknown":
         assert effects[1]["status"] == WRITE_OUTCOME_UNKNOWN
         assert effects[1]["replay_allowed"] is False
+
+    _, _, create, read, delete = lab["names"]
+    task = f"创建条目，读取这条条目，删除这条条目，再读取这条条目应返回 HTTP {lab['code']}"
+    summary = focused(project, [create, read, delete])
+    summary["cases"] = [dict(
+        status="FINISHED", outcome=report.outcome.value, http_requests=len(paths),
+        executed_operations=[step["operation_id"] for step in evidence if step["executed"]],
+        evidence=evidence, resource_lifecycle=report.resource_lifecycle,
+        absence_expectations=precondition_report(project, scenario)["rows"],
+    )]
+    completion = evaluate(project, summary, task)
+    assert "APPROVED_SUBJECT_RESOLVED" not in completion["unmet"]
+    assert completion["complete"] is (variant == "normal"), completion["unmet"]
+
+
+def test_lifecycle_subject_needs_same_reference_and_unambiguous_approval(lab):
+    project, _ = fixture_project(lab)
+    _, _, create, read, delete = lab["names"]
+    task = f"创建条目，读取这条条目，删除这条条目，再读取这条条目应返回 HTTP {lab['code']}"
+    sources = subject_scope(project, task, FUNCTIONAL)["source_operations"]
+    assert [row["operations"] for row in sources.values()].count([read]) == 2
+    assert [sources[atom["source_id"]]["operations"] for atom in request_atoms(task)] == [
+        [create], [read], [delete], [read],
+    ]
+    other = 410 if lab["code"] == 404 else 404
+    for changed in (
+        task.replace("读取这条", "读取另一条", 1),
+        task.replace(f"HTTP {lab['code']}", f"HTTP {other}"),
+        task + "，另查一个接口",
+    ):
+        assert subject_scope(project, changed, FUNCTIONAL)["unresolved_sources"]
+    project.target.allowed_operations.remove(read)
+    assert subject_scope(project, task, FUNCTIONAL)["unresolved_sources"]
 
 
 @pytest.mark.parametrize(

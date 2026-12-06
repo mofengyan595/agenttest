@@ -945,9 +945,10 @@ export function GoalTasks({
                     <strong>
                       {outcomes[selected.summary.outcome as Outcome]?.label ||
                         selected.summary.outcome}
-                    </strong>{" "}
-                    · 完整需求
-                    {selected.summary.task_satisfied ? "已满足" : "未证实满足"}
+                    </strong>
+                    {selected.summary.mode !== "FIXED_REGRESSION" && (
+                      <> · 完整需求{selected.summary.task_satisfied ? "已满足" : "未证实满足"}</>
+                    )}
                   </p>
                 )}
                 {selected.summary.mode !== "MODEL_DESIGNED" &&

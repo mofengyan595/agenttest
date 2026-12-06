@@ -44,6 +44,7 @@ test("fixed regression reads the completed evidence instead of caching a partial
   ended = true;
   expect(await screen.findByText("固定回归检查通过", {}, {timeout: 4000})).toBeVisible();
   expect(await screen.findByText(/已记录步骤 5\/5；未执行 0/)).toBeVisible();
+  expect(screen.queryByText(/完整需求未证实满足/)).not.toBeInTheDocument();
   expect(screen.queryByText(/测试环境异常/)).not.toBeInTheDocument();
   expect(reportRequests).toBe(1);
 });

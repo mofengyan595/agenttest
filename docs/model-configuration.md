@@ -1,5 +1,11 @@
 # 模型配置与调用边界
 
+## V1-RC 支持范围
+
+正常 Web 工作区使用 `.[deepagents]` 扩展运行自主测试。ChatECNU `ecnu-max` 已验证生命周期、审批恢复和缺陷调查，`ecnu-plus` 已验证真实只读流程。GPT `gpt-6.2-sol` 与 Claude `claude-sonnet-5-5` 的已测 Chat Completions 中转配置为**实验性**。已有往返与拒绝证据，两条配置的真实 Design 通过仍未验证。离线演示使用模拟规划器，固定回归直接执行原计划和断言。[安装](../README.md#快速开始) · [V1-RC 审查](v1-rc-delivery.md) · [E4 原结果](e4-multi-model-and-product-validation.md)
+
+日常开发及研发批次按项目的长期授权、用量证据与任务预算执行。历史未决调用仅在能核对结束状态时按原 ID 单独核销或登记例外，原记录保留。网关共享门禁仍约束后续生成，切换模型名称不会解除阻塞。[项目授权](../AGENTS.md)
+
 ## M1 配置隔离与协议
 
 原 `.env` 仍是网页默认配置。默认和 `--model-env` 路径按原规则逐项使用进程环境覆盖文件。进行多模型对照时，启动独立工作区并挑选一份本地模型文件。
@@ -17,7 +23,7 @@
 
 `--isolated-model-env` 固定服务启动时读到的模型、Base URL、Key 和可选协议设置。模型设置忽略进程覆盖，独立文件缺字段或无效时服务显示不可用。工作区的目标账号仍按既有规则读取默认 `.env` 和进程变量。切换模型须重新启动并选择另一文件。脚本内的隔离等价入口为 `ModelSettings.from_env_file(path, environ={})`。Git 忽略默认和分模型文件，请保留密钥于本地。协议按配置的 Base URL 识别，模型文件可使用 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`AGENTTEST_MODEL`、`AGENTTEST_MODEL_TIMEOUT` 和下节 E4 的两个选项。
 
-以上命令仅说明如何指定服务配置。实际发送取决于后续启动任务，付费模型和真实评测需单独授权。ECNU 用于日常开发和主评测，任务预算、超时及 UNKNOWN 门禁均生效。GPT 和 Claude 的网关声明目前仅覆盖兼容 Chat Completions，结构化输出、Token 参数和多轮 Tool Calling 仍需在受控预算内验证。[M1 证据与冻结方案](multi-model-compatibility-m1.md)
+实际发送取决于后续启动任务。ECNU 用于日常开发和主验收，任务预算、超时及 UNKNOWN 门禁均生效。表中的 GPT 和 Claude 网关为已测 Chat Completions 兼容配置，其行为证据按模型和调用阶段记录。[M1 证据与冻结方案](multi-model-compatibility-m1.md)
 
 ## M3 严格 Schema 与用量恢复
 

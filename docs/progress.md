@@ -2,6 +2,12 @@
 
 长期产品定位、架构决策和阶段依赖见 [AgentTest 长期开发路线图](ROADMAP.md)。本页记录实际交付和验证结果。历史条目中的 `.eduwork/` 指本地归档。
 
+## 2026-12-06 · V1-RC 产品收尾
+
+- E4 已保存项目只有删除术语。修复同一资源指代匹配，在唯一的已批准生命周期内补齐原创建和两次读取的主体见证。独立设备与预约契约验证正常和反例。真实 Vikunja 2.8.0 经 Web 审批、恢复及四步执行，义务 **4/4**、用例 PASS、整任务完成、清理 **1/1**，无写入重放。`ecnu-max` 实际 7 次、26,602 tokens。[V1-RC 审查和归档索引](v1-rc-delivery.md#生命周期主体与真实复验)
+- E4 GPT 的 502 已核对客户端回包和本地任务终态。中转用量接口返回 401，缺原 ID 的供应商终态证据。原 UNKNOWN 保留，GPT 与 Claude 最后一轮 Design 均未派发，共享中转为实验性。主交付使用 ECNU。[付费配置审查](v1-rc-delivery.md#e4-gpt-502-与付费-design)
+- 重写 README 的安装、真实 API 接入、Vikunja 截图和支持矩阵。修正审批停点文案和固定回归报告的需求提示。独立人工审核为 0，P3-B2.8 仍为 **0/5、NO-GO**，复杂发布门槛仍为 **4/5**。V1-RC 后转入实际使用问题维护。[README](../README.md) · [长期路线图](ROADMAP.md)
+
 ## 2026-12-06 · E4 多模型兼容与综合产品验证
 
 - E3 的 `dd86eb4` 已推送，远端 CI **7/7**。E3 原真实结果与 GPT 修复后的独立离线重放保留在各自归档。[E3 Python CI](https://github.com/mofengyan595/agenttest/actions/runs/47508148319) · [E3 Web CI](https://github.com/mofengyan595/agenttest/actions/runs/47508148294)

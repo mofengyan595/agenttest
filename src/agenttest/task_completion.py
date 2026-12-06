@@ -134,7 +134,20 @@ def _optional_presence_policy(project, text, operations, policies):
                  if {rule.create_operation, rule.delete_operation, read} == operations]
     if len(lifecycle) != 1:
         return None
-    rule = lifecycle[0]
+    family = _reviewed_lifecycle_policies(lifecycle[0], read, policies)
+    if family is None:
+        return None
+    present, _ = family
+    if any(present.id in p.prerequisite_policy_ids or any(
+            binding.source_policy_id == present.id for binding in p.binding_rules)
+            for p in policies.values() if p.operation_id in operations):
+        return None
+    return present.id
+
+
+def _reviewed_lifecycle_policies(rule, read, policies):
+    """Find the unique positive and absence reads in an approved same-identity chain."""
+    operations = {rule.create_operation, rule.delete_operation, read}
     approved = [p for p in policies.values() if p.operation_id in operations
                 and p.negative is None and p.assertions.reviewed and p.assertions.source
                 and p.assertions.status]
@@ -160,14 +173,7 @@ def _optional_presence_policy(project, text, operations, policies):
     presence = [p for p in approved if p.operation_id == read and p.roles == absent.roles
                 and p.binding_rules == absent.binding_rules
                 and all(200 <= code < 300 for code in p.assertions.status.codes)]
-    if len(presence) != 1:
-        return None
-    present = presence[0].id
-    if any(present in p.prerequisite_policy_ids or any(
-            binding.source_policy_id == present for binding in p.binding_rules)
-            for p in policies.values() if p.operation_id in operations):
-        return None
-    return present
+    return (presence[0], absent) if len(presence) == 1 else None
 
 
 def classify_task(text: str) -> dict:
@@ -298,7 +304,46 @@ def approved_scope_sources(project, atoms):
             operations = named | set().union(*(ops & named or ops for ops in longest))
             witnesses[atom["source_id"]] = dict(
                 operations=sorted(operations), ambiguous=ambiguous, approved_alias=bool(longest))
-    return witnesses
+    return {**witnesses, **_lifecycle_scope_sources(project, atoms, witnesses, policies)}
+
+
+def _lifecycle_scope_sources(project, atoms, witnesses, policies):
+    """Resolve references to one created subject using an approved lifecycle term as anchor."""
+    if (len(atoms) != 4 or len(witnesses) == 4
+            or any(atom["future_only"] or atom["constraint"] for atom in atoms)
+            or not any(row["approved_alias"] for row in witnesses.values())):
+        return {}
+    create, read, delete, readback = (atom["text"].strip() for atom in atoms)
+    noun = re.fullmatch(r"(?:创建|新建|新增)(?:一[个条份项])?([\u4e00-\u9fff]{1,12})", create)
+    if noun is None:
+        return {}
+    reference = r"(?:这[个条份项]|同一[个条份项]?|该)" + re.escape(noun[1])
+    read_verb = r"(?:读取|查询|查看)"
+    status = re.fullmatch(
+        rf"(?:然后)?再{read_verb}{reference}(?:应[当该]?|必须)?返回\s*(?:HTTP\s*)?(404|410)",
+        readback, re.IGNORECASE)
+    if (status is None or not re.fullmatch(read_verb + reference, read)
+            or not re.fullmatch(r"(?:删除|移除)" + reference, delete)):
+        return {}
+    source_ids = [atom["source_id"] for atom in atoms]
+    candidates = []
+    allowed = set(project.target.allowed_operations)
+    for rule in project.target.resource_lifecycles:
+        operation_ids = (rule.create_operation, rule.read_operation,
+                         rule.delete_operation, rule.read_operation)
+        if not set(operation_ids) <= allowed or any(
+                witness["ambiguous"] or witness["operations"] != [operation]
+                for source, operation in zip(source_ids, operation_ids, strict=True)
+                if (witness := witnesses.get(source)) is not None):
+            continue
+        family = _reviewed_lifecycle_policies(rule, rule.read_operation, policies)
+        if family and int(status[1]) in family[1].assertions.status.codes:
+            candidates.append(operation_ids)
+    if len(candidates) != 1:
+        return {}
+    return {source: dict(operations=[operation], ambiguous=False, approved_alias=False)
+            for source, operation in zip(source_ids, candidates[0], strict=True)
+            if source not in witnesses}
 
 
 def _specific_investigation(operations, text):

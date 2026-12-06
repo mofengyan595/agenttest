@@ -1,14 +1,13 @@
-# 通用接入与真实模型使用（2026-10-26）
+# 通用接入与真实模型使用
 
 正常产品入口现在使用已配置的真实模型；未配置时显示缺失并阻止执行，不回退模拟。
 模拟体验需要显式 `-Demo`，与正常数据目录分开。默认测试和CI仍离线，不产生付费调用。
 
 ## 开始使用
 
-已准备Python/Node环境后，从仓库根目录执行：
+按快速开始安装 Python、Web 依赖和 `.[deepagents]` 扩展，构建 Web 后从仓库根目录启动。Linux 使用 `.venv/bin/python scripts/serve_web_workspace.py`。[快速开始](../README.md#快速开始)
 
 ```powershell
-npm.cmd --prefix web run build
 .\scripts\start_web.ps1
 ```
 

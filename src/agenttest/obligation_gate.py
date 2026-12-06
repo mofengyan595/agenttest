@@ -408,7 +408,9 @@ def termination(project, summary, *, stop_reason: str, decisions=()) -> dict:
         detail = last.get("detail") or ""
     elif not legitimate:
         state_name, code = "BLOCKED", f"STOPPED_{stop_reason}"
-        detail = "运行时被外部条件终止；剩余义务没有派发，也没有被伪装成完成。"
+        detail = ("执行已暂停，请查看审批状态和可用操作。"
+                  if stop_reason == "HUMAN_APPROVAL_REQUIRED"
+                  else "运行时被外部条件终止，剩余义务尚未派发。")
     else:
         state_name, code = "PARTIAL", "OBLIGATION_NOT_DISPATCHED"
         detail = f"还有 {state['pending_total']} 项已批准义务没有执行证据。"
