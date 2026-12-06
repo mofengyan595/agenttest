@@ -31,7 +31,7 @@ Web 保存了真实版本回归包。首个浏览器脚本误用至少选择两�
 ## 付费配置的真实停点
 
 - Claude 使用供应商默认温度后，在正常 Web 任务中通过 Focus。有 8 个原生工具调用，7 个有后续同 ID 回执，含 `get_test_scope`、`get_contract`、`get_approved_policies` 和 `run_test_group`。Design 使用相同的严格工具提案。两次绑定设计要求 `inputs={}`，中转回包给了自拟输入及绑定，本地以 `DESIGN_INSTANCE_INPUTS_INVALID` 拒绝。第三次原流程补测的资源写槽位被 `DESIGN_RESOURCE_SLOT_INVALID` 拒绝，业务请求为零。收到真实 Design 回包和拒绝证据，尚无通过验证的真实 Design。
-- GPT 首次完整生命周期 Focus 先漏掉 `interpretation`，纠错又换成 `understanding`。另一位置返回 `invalid_json_schema`，中转在 HTTP 400 拒绝请求。显式切换为原有 Schema 的单工具提案后，中转返回 HTTP 502，内层代码 `invalid_function_parameters`，公开消息表示上游暂时不可用。该次无可信用量、无供应商请求 ID，账本保留 `UNKNOWN`。本批付费共享组停机，后续 ECNU 独立网关和无模型复跑继续适用各自门禁。GPT 本轮取得拒绝证据，真实 Design 仍待验证。
+- GPT 首次完整生命周期 Focus 先漏掉 `interpretation`，纠错又换成 `understanding`。另一位置返回 `invalid_json_schema`，中转在 HTTP 400 拒绝请求。显式切换为原有 Schema 的单工具提案后，中转返回 HTTP 502，内层代码 `invalid_function_parameters`，公开消息表示上游暂时不可用。传输记录留有中转请求 ID，该 ID 对应的派发及用量未核对，账本保留 `UNKNOWN`。本批付费共享组停机，后续 ECNU 独立网关和无模型复跑继续适用各自门禁。GPT 本轮取得拒绝证据，真实 Design 仍待验证。
 
 用 JSON Schema Draft 2020-12 冷核对实发声明，Claude 和 GPT 的记录均通过声明语法检查。Claude 产品通过的 Focus 仍偏离发送的 Schema，固定输入操作额外携带 `existing_resource:false`，本地原兼容规则允许该字段，授权、身份和来源仍走原校验。这项结果证明产品 Focus 被接受和真实工具往返，不证明中转落实了 `strict:true`。Claude 的 Design 参数冷核对分别证实空 `inputs` 有额外属性，以及资源计划分支不符合 `anyOf`。
 
