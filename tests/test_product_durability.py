@@ -202,5 +202,45 @@ async def test_cancel_and_competing_resume_use_the_same_task_claim(
         await svc.close()
 
 
+@pytest.mark.asyncio
+async def test_restarts_before_worker_claim_can_keep_adding_recovery_events(tmp_path, monkeypatch):
+    _, _, project, _, _ = session(tmp_path)
+    db = TaskStore(tmp_path / "tasks.sqlite3")
+
+    def service():
+        svc = TaskService({}, db, ReportStore(tmp_path / "runs"), lambda _: None, environ=dict(
+            AGENTTEST_DURABLE_EXECUTION="1", AGENTTEST_DURABLE_TARGET_EPOCH="instance"))
+        monkeypatch.setattr(svc, "project", lambda _key: project)
+        return svc
+
+    svc = service()
+    text = "恢复当前任务"
+    summary = dict(budget=dict(max_requests=5, max_model_calls=8, max_total_tokens=10000))
+    owner = OWNER
+    row, _ = db.create("task", owner, "submission", "project", project.identity(),
+                       fingerprint(text), "RUNNING", summary)
+    db.save_context("task", owner, dict(text=text))
+    ProductDurability(svc, row, owner).publish("FOCUS", summary=summary, state=dict(
+        usage=dict(requests=0, model_calls=1, known_tokens=0, usage_known=True)))
+    db.transition("task", owner, "RUNNING", "INTERRUPTED")
+    checkpoint = db.durable_state("task", owner)
+    await svc.close()
+
+    for expected in range(1, 4):
+        reopened = service()
+        try:
+            row = await reopened.resume("task", owner)
+            assert row["status"] == "QUEUED"
+        finally:
+            # Shutdown before the new worker can enter the serial execution section.
+            await reopened.close()
+        assert db.get("task", owner)["status"] == "INTERRUPTED"
+        assert db.durable_state("task", owner) == checkpoint
+        assert [event["phase"] for event in db.events("task", owner)] == ["QUEUED"] * expected
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM http_execution").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM model_usage_journal").fetchone()[0] == 0
+
+
 if __name__ == "__main__":
     run_phase(Path(sys.argv[1]), sys.argv[2])

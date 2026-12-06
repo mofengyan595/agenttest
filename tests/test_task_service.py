@@ -13,9 +13,9 @@ from test_goal_suite import SyntheticPlanner
 
 from agenttest.main import create_app
 from agenttest.portability_demo import EXAMPLES
-from agenttest.report import ReportStore
+from agenttest.report import ReportStore, fingerprint
 from agenttest.task_service import TaskService
-from agenttest.task_store import TERMINAL, TaskConflict, TaskStore
+from agenttest.task_store import EVENT_LIMIT, EVENT_LIMIT_REACHED, TERMINAL, TaskConflict, TaskStore
 
 
 def service(tmp_path, factory=None):
@@ -336,6 +336,48 @@ async def test_api_session_csrf_and_project_authorization_are_server_owned(tmp_p
         assert '"phase": "FINISHED"' in event.text
         assert len((await client.get("/api/tasks")).json()["tasks"]) == 1
     await svc.close()
+
+
+@pytest.mark.asyncio
+async def test_timeline_and_paginated_stream_preserve_terminal_events_at_capacity(tmp_path):
+    svc = service(tmp_path)
+    app = create_app(svc.reports.root, task_service=svc)
+    transport = httpx.ASGITransport(app, client=("127.0.0.1", 12345))
+    task_id = uuid4().hex
+    try:
+        async with httpx.AsyncClient(transport=transport,
+                                    base_url="http://127.0.0.1:8000") as client:
+            assert (await client.get("/api/task-session")).is_success
+            owner = fingerprint(client.cookies["agenttest_task_session"])
+            svc.db.create(task_id, owner, "submission", "tickets", "identity", "request", "RUNNING",
+                          {})
+            with svc.db.connect() as conn:
+                conn.executemany(
+                    "INSERT INTO task_events(task_id,phase,requests) VALUES(?,?,?)",
+                    [(task_id, "PLANNING", 0)] * EVENT_LIMIT)
+            svc.db.event(task_id, "QUEUED")
+            svc.db.event(task_id, "QUEUED")
+            svc.db.event(task_id, "INTERRUPTED", requests=1)
+            svc.db.event(task_id, "INTERRUPTED", requests=2)
+            svc.db.event(task_id, "REPORT", run_id="sealed-report", requests=2)
+            svc.db.transition(task_id, owner, "RUNNING", "FINISHED")
+            svc.db.event(task_id, "FINISHED", requests=2)
+
+            timeline = await client.get(f"/api/tasks/{task_id}/timeline")
+            assert timeline.is_success
+            tail = timeline.json()["events"][-4:]
+            assert [event["phase"] for event in tail] == [
+                EVENT_LIMIT_REACHED, "INTERRUPTED", "REPORT", "FINISHED"]
+            assert tail[1]["requests"] == 2 and tail[2]["run_id"] == "sealed-report"
+            response = await client.get(f"/api/tasks/{task_id}/events")
+            assert response.is_success
+            streamed = [json.loads(line.removeprefix("data: "))
+                        for line in response.text.splitlines() if line.startswith("data: ")]
+            assert len(streamed) == EVENT_LIMIT + 4
+            assert all(event["phase"] == "PLANNING" for event in streamed[:EVENT_LIMIT])
+            assert streamed[-4:] == tail
+    finally:
+        await svc.close()
 
 
 @pytest.mark.asyncio

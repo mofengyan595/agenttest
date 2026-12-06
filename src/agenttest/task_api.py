@@ -302,7 +302,7 @@ def install_task_api(app, service):
     def timeline(task_id: str, request: Request):
         who = owner(request)
         lookup(task_id, who)
-        return dict(events=enabled().db.events(task_id, who))
+        return dict(events=enabled().db.events(task_id, who, latest=True))
 
     @app.get("/api/tasks/{task_id}/recovery")
     async def recovery_status(task_id: str, request: Request):
@@ -455,13 +455,13 @@ def install_task_api(app, service):
                 for event in rows:
                     cursor = event["sequence"]
                     yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
-                if lookup(task_id, who)["status"] in TERMINAL:
+                if not rows and lookup(task_id, who)["status"] in TERMINAL:
                     return
                 if await request.is_disconnected():
                     return
                 if not rows:
                     yield ": waiting\n\n"
-                await asyncio.sleep(0.2)
+                    await asyncio.sleep(0.2)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store"})

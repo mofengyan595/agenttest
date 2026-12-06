@@ -11,6 +11,9 @@ from agenttest.report_files import pinned_directory, regular
 
 TERMINAL = {"FINISHED", "NEEDS_REVIEW", "CANCELLED", "INTERRUPTED"}
 STATES = TERMINAL | {"QUEUED", "RUNNING", "WAITING_REVIEW"}
+EVENT_LIMIT = 2000
+EVENT_LIMIT_REACHED = "EVENT_LIMIT_REACHED"
+CRITICAL_EVENTS = TERMINAL | {"WAITING_REVIEW", "REPORT"}
 
 
 class TaskConflict(ValueError):
@@ -204,23 +207,38 @@ class TaskStore:
                                   "SUPERVISING"}:
             raise ValueError("TASK_EVENT_INVALID")
         with self.connect() as db:
-            count = db.execute("SELECT COUNT(*) FROM task_events WHERE task_id=?",
-                               (task_id,)).fetchone()[0]
-            if count < 2000:
+            db.execute("BEGIN IMMEDIATE")
+            marker = db.execute(
+                "SELECT sequence FROM task_events WHERE task_id=? AND phase=? LIMIT 1",
+                (task_id, EVENT_LIMIT_REACHED)).fetchone()
+            if marker is None:
+                count = db.execute("SELECT COUNT(*) FROM task_events WHERE task_id=?",
+                                   (task_id,)).fetchone()[0]
+                if count < EVENT_LIMIT:
+                    self._record_event(db, task_id, phase, run_id=run_id, requests=requests)
+                    return
+                cutoff = self._record_event(db, task_id, EVENT_LIMIT_REACHED)
+            else:
+                cutoff = marker["sequence"]
+            if phase in CRITICAL_EVENTS:
+                # Preserve the original history and one current event per critical phase.
+                db.execute("DELETE FROM task_events WHERE task_id=? AND phase=? AND sequence>?",
+                           (task_id, phase, cutoff))
                 self._record_event(db, task_id, phase, run_id=run_id, requests=requests)
 
     @staticmethod
     def _record_event(db, task_id, phase, *, run_id=None, requests=0):
-        db.execute("INSERT INTO task_events(task_id,phase,run_id,requests) VALUES(?,?,?,?)",
-                   (task_id, phase, run_id, requests))
+        return db.execute("INSERT INTO task_events(task_id,phase,run_id,requests) VALUES(?,?,?,?)",
+                          (task_id, phase, run_id, requests)).lastrowid
 
-    def events(self, task_id, owner, after=0):
+    def events(self, task_id, owner, after=0, *, latest=False):
+        sort = "DESC" if latest else "ASC"
         with self.connect() as db:
             self._owned_row(db, task_id, owner)
             rows = db.execute("SELECT sequence,phase,run_id,requests FROM task_events "
-                "WHERE task_id=? AND sequence>? ORDER BY sequence LIMIT 100",
+                f"WHERE task_id=? AND sequence>? ORDER BY sequence {sort} LIMIT 100",
                 (task_id, after)).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(row) for row in (reversed(rows) if latest else rows)]
 
     def save_test(self, run_id, task_id, owner, project_id, identity, contract):
         with self.connect() as db:

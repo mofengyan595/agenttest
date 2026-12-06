@@ -31,6 +31,7 @@ const phases: Record<string, string> = {
   CANCELLED: "已取消后续动作",
   INTERRUPTED: "执行已中断",
   NEEDS_REVIEW: "需要补充信息",
+  EVENT_LIMIT_REACHED: "过程记录已达上限，后续仅保留关键事件",
 };
 
 const states: Record<string, string> = {
@@ -173,7 +174,9 @@ export function GoalTasks({
     source.onmessage = (event) => {
       try {
         const value = JSON.parse(event.data) as TaskEvent;
-        if (phases[value.phase]) setPhase(phases[value.phase]);
+        if (value.phase !== "EVENT_LIMIT_REACHED" && phases[value.phase]) {
+          setPhase(phases[value.phase]);
+        }
         setTimeline((items) =>
           items.some((i) => i.sequence === value.sequence)
             ? items
