@@ -36,6 +36,7 @@ try {
     $env:TMP = $env:TEMP
     $lockFile = if ($Agent) { 'requirements-agent.lock' } else { 'requirements-dev.lock' }
     $extras = if ($Agent) { '.[dev,agent,mcp]' } else { '.[dev]' }
+    Invoke-Checked $projectPython @('-m', 'pip', 'install', '--only-binary=:all:', 'pip==26.2', 'setuptools==84.1.0')
     Invoke-Checked $projectPython @('-m', 'pip', 'install', '-r', $lockFile)
     Invoke-Checked $projectPython @('-m', 'pip', 'install', '--no-build-isolation', '--no-deps', '-e', $extras)
     Invoke-Checked $projectPython @('-m', 'pytest', '-q')

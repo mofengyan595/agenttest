@@ -31,7 +31,7 @@ jobs:
       - name: Install the reviewed keyless browser profile
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install --only-binary=:all: pip==26.2
+          .venv/bin/python -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
           .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
           .venv/bin/python -m pip check
       - name: Build and install local browser runtime

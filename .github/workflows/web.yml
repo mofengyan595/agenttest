@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           python -m venv .venv
-          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2
+          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
           "${{ matrix.python }}" -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
           "${{ matrix.python }}" -m pip check
       - name: Browser runtime

@@ -20,6 +20,7 @@ elif [ "$#" -ne 0 ]; then
   echo 'Usage: setup_env.sh [--agent]' >&2
   exit 1
 fi
+.venv/bin/python -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
 .venv/bin/python -m pip install -r "$LOCK"
 .venv/bin/python -m pip install --no-build-isolation --no-deps -e "$EXTRAS"
 .venv/bin/python -m pytest -q

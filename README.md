@@ -21,7 +21,7 @@
 git clone https://github.com/mofengyan595/agenttest.git
 cd agenttest
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: pip==26.2
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
 .\.venv\Scripts\python.exe -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
 npm --prefix web ci
 npm --prefix web run build
@@ -34,7 +34,7 @@ npm --prefix web run build
 git clone https://github.com/mofengyan595/agenttest.git
 cd agenttest
 python3.11 -m venv .venv
-.venv/bin/python -m pip install --only-binary=:all: pip==26.2
+.venv/bin/python -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
 .venv/bin/python -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
 npm --prefix web ci
 npm --prefix web run build

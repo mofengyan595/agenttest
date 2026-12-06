@@ -55,7 +55,7 @@ jobs:
         run: python -m venv .venv
       - name: Install pinned dependencies
         run: |
-          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2
+          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
           "${{ matrix.python }}" -m pip install -r "${{ matrix.lock }}"
           "${{ matrix.python }}" -m pip install --no-build-isolation --no-deps -e '${{ matrix.extras }}'
       - name: Installed regression fixture check
@@ -122,7 +122,7 @@ jobs:
       - name: Install the main profile in a clean environment
         run: |
           python -m venv .venv
-          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2
+          "${{ matrix.python }}" -m pip install --only-binary=:all: pip==26.2 setuptools==84.1.0
           "${{ matrix.python }}" -m pip install -c requirements-deepagents.lock -e '.[dev,deepagents,mcp]'
           "${{ matrix.python }}" -m pip check
           "${{ matrix.python }}" -c 'import deepagents; from mcp.server import MCPServer; from agenttest.deep_harness.skills import skill_files; assert len(skill_files()) == 3'

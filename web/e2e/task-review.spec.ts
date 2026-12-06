@@ -41,7 +41,7 @@ test("approval, original-task recovery and unknown-write review use the real tas
       "--port",
       String(address.port),
       "--data",
-      path.join("runs", `w1-e2e-${randomUUID()}`),
+      path.resolve(root, process.env.AGENTTEST_W1_OUTPUT || "runs", `w1-e2e-${randomUUID()}`),
     ],
     {
       cwd: root,
